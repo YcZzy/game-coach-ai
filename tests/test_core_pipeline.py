@@ -225,17 +225,29 @@ class TestCorePipeline(unittest.TestCase):
         self.assertEqual(vad.feed_pcm_frame(silent), "speech_end")
 
     def test_vtuber_bridge_persona_sync(self) -> None:
-        bridge = VtuberBridgeClient(enabled=False)
+        bridge = VtuberBridgeClient(enabled=False, protocol_mode="open_llm_vtuber")
         self.assertFalse(bridge.connect())
         msg = bridge.sync_persona("coach", "冷静教练", "Ethan")
         self.assertEqual(msg.type, "persona_change")
         self.assertEqual(msg.payload["id"], "coach")
 
+        # 验证官方 Open-LLM-VTuber /client-ws 协议格式
+        speak_msg = bridge.push_speech(
+            PersonaManager(default_persona="bro").render_template(
+                GameEvent(game="m3guo", event="player_kill", priority=EventPriority.P3_EMOTION)
+            )
+        )
+        self.assertEqual(speak_msg.wire["type"], "text-input")
+        self.assertIn("text", speak_msg.wire)
+        int_msg = bridge.push_interrupt()
+        self.assertEqual(int_msg.wire["type"], "interrupt-signal")
+
     def test_windows_mic_and_pcm_to_wav(self) -> None:
         import struct
 
-        silent = struct.pack("<160h", *([0] * 160))
-        loud = struct.pack("<160h", *([6000] * 160))
+        # 30ms @ 16kHz = 480 samples
+        silent = struct.pack("<480h", *([0] * 480))
+        loud = struct.pack("<480h", *([6000] * 480))
         wav = pcm_to_wav_bytes(loud, sample_rate=16000, channels=1)
         self.assertTrue(wav.startswith(b"RIFF"))
         self.assertIn(b"WAVE", wav[:16])
@@ -244,11 +256,28 @@ class TestCorePipeline(unittest.TestCase):
         self.assertEqual(asr.transcribe_wav(wav), "")
 
         interrupted = []
-        mic = WindowsMicListener(asr_client=asr, on_interrupt=lambda: interrupted.append(True), silence_frames_to_end=2)
+        mic = WindowsMicListener(
+            asr_client=asr,
+            on_interrupt=lambda: interrupted.append(True),
+            silence_frames_to_end=2,
+            pre_roll_frames=2,
+            min_speech_ms=250,
+        )
+        # 短噪音（仅 1 帧 30ms）必须被丢弃
         self.assertIsNone(mic.process_frame(loud))
         self.assertEqual(len(interrupted), 1)
         self.assertIsNone(mic.process_frame(silent))
         self.assertIsNone(mic.process_frame(silent))
+        self.assertEqual(mic.dropped_short_count, 1)
+        self.assertEqual(mic.submitted_count, 0)
+
+        # 足够长的有效语音（>= 250ms）应进入转写提交
+        mic.process_frame(silent)  # pre-roll
+        for _ in range(10):
+            mic.process_frame(loud)
+        mic.process_frame(silent)
+        mic.process_frame(silent)
+        self.assertEqual(mic.submitted_count, 1)
 
 
 if __name__ == "__main__":

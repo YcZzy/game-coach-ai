@@ -44,8 +44,11 @@ asr:
   api_key: ""                 # 留空时自动共用 llm.api_key
   model: "qwen-audio-3.0-asr-flash"
   vad_threshold: 0.025
+  min_speech_ms: 250          # 小于 250ms 的短噪音/键盘声自动丢弃
 
 # Open-LLM-VTuber Live2D 桌宠 WebSocket 桥接
+# protocol_mode: open_llm_vtuber（官方 /client-ws 协议）| generic（扩展事件协议）
 ui_bridge:
   enabled: false
   ws_url: "ws://127.0.0.1:12393/client-ws"
+  protocol_mode: "open_llm_vtuber"

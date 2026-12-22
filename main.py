@@ -164,6 +164,7 @@ def run_chat(persona_id: str | None = None) -> None:
     bridge = VtuberBridgeClient(
         enabled=bool(cfg.ui_bridge.get("enabled", False)),
         ws_url=str(cfg.ui_bridge.get("ws_url", "ws://127.0.0.1:12393/client-ws")),
+        protocol_mode=str(cfg.ui_bridge.get("protocol_mode", "open_llm_vtuber")),
     )
     bridge.connect()
     bridge.sync_persona(personas.current.id, personas.current.name, personas.current.voice)
@@ -219,9 +220,19 @@ def run_mic(persona_id: str | None = None) -> None:
     kb = StrategyKnowledgeBase()
     tts = _build_tts(cfg)
     asr = DashScopeAsrClient(cfg.asr, fallback_api_key=str(cfg.llm.get("api_key") or ""))
+    switch_map = {
+        "老哥": "bro",
+        "bro": "bro",
+        "教练": "coach",
+        "coach": "coach",
+        "陪玩": "companion",
+        "companion": "companion",
+    }
+
     bridge = VtuberBridgeClient(
         enabled=bool(cfg.ui_bridge.get("enabled", False)),
         ws_url=str(cfg.ui_bridge.get("ws_url", "ws://127.0.0.1:12393/client-ws")),
+        protocol_mode=str(cfg.ui_bridge.get("protocol_mode", "open_llm_vtuber")),
     )
     bridge.connect()
     bridge.sync_persona(personas.current.id, personas.current.name, personas.current.voice)
@@ -232,6 +243,13 @@ def run_mic(persona_id: str | None = None) -> None:
 
     def _on_transcript(text: str) -> None:
         print(f"你(语音)> {text}")
+        if "切换" in text:
+            target = next((pid for kw, pid in switch_map.items() if kw in text.lower()), None)
+            if target:
+                prof = personas.switch(target)
+                bridge.sync_persona(prof.id, prof.name, prof.voice)
+                print(f"[PERSONA] 已切换为：{prof.name} ({prof.id})")
+                return
         hints = kb.search_query("m3guo", text)
         out = llm.answer_question(text, strategy_hints=hints, state_summary="娱乐模式对局中")
         tts.speak(out, voice_name=_select_voice(personas, tts))
@@ -242,6 +260,7 @@ def run_mic(persona_id: str | None = None) -> None:
         on_interrupt=_on_interrupt,
         on_transcript=_on_transcript,
         vad_threshold=float(cfg.asr.get("vad_threshold", 0.025)),
+        min_speech_ms=int(cfg.asr.get("min_speech_ms", 250)),
     )
     try:
         listener.run_forever()

@@ -26,8 +26,8 @@ class AppConfig:
     )
     llm: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "base_url": "", "api_key": "", "model": "qwen-flash", "timeout_sec": 8.0})
     tts: dict[str, Any] = field(default_factory=lambda: {"backend": "console", "cache_dir": "voice/emergency_cache", "play_audio": False, "model": "qwen3-tts-flash"})
-    asr: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "base_url": "", "api_key": "", "model": "qwen-audio-3.0-asr-flash", "vad_threshold": 0.025})
-    ui_bridge: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "ws_url": "ws://127.0.0.1:12393/client-ws"})
+    asr: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "base_url": "", "api_key": "", "model": "qwen-audio-3.0-asr-flash", "vad_threshold": 0.025, "min_speech_ms": 250})
+    ui_bridge: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "ws_url": "ws://127.0.0.1:12393/client-ws", "protocol_mode": "open_llm_vtuber"})
 
 
 def load_config(path: str | Path | None = None) -> AppConfig:
