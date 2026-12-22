@@ -21,6 +21,7 @@ vision = [
 ]
 voice = [
     "edge-tts>=6.1.12",
+    "dashscope>=1.20.0",
 ]
 llm = [
     "openai>=1.30.0",

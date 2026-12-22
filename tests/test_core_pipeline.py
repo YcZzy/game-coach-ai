@@ -16,6 +16,7 @@ from core.events import EventPriority, GameEvent, GamePhase, GameStateSnapshot
 from core.priority_queue import EventPriorityQueue
 from core.state_machine import GameStateMachine
 from ui_bridge.vtuber_client import VtuberBridgeClient
+from voice.tts_client import TtsClient
 
 
 class TestCorePipeline(unittest.TestCase):
@@ -168,6 +169,19 @@ class TestCorePipeline(unittest.TestCase):
         m2 = bridge.sync_phase(GamePhase.POST_GAME)
         self.assertEqual(m2.payload["mode"], "desktop_companion")
         self.assertFalse(m2.payload["click_through"])
+
+    def test_dashscope_tts_and_persona_voice(self) -> None:
+        pm = PersonaManager(default_persona="bro")
+        self.assertEqual(pm.current.cosyvoice_voice, "longlaotie")
+        pm.switch("companion")
+        self.assertEqual(pm.current.cosyvoice_voice, "longxiaochun")
+
+        ev = GameEvent(game="m3guo", event="player_kill", priority=EventPriority.P3_EMOTION)
+        out = pm.render_template(ev)
+        tts = TtsClient(backend="dashscope", play_audio=False, api_key="")
+        channel = tts.speak(out, voice_name=pm.current.cosyvoice_voice)
+        self.assertEqual(channel, "dashscope")
+        self.assertEqual(tts.synth_count, 1)
 
 
 if __name__ == "__main__":

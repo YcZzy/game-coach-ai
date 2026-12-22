@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from brain.persona_manager import PersonaManager
@@ -16,9 +17,9 @@ class FastLlmClient:
 
     def __init__(self, llm_config: dict[str, Any] | None, persona_manager: PersonaManager) -> None:
         cfg = llm_config or {}
-        self.enabled = bool(cfg.get("enabled", False)) and bool(cfg.get("api_key"))
+        self.api_key = str(cfg.get("api_key") or os.environ.get("DASHSCOPE_API_KEY", ""))
+        self.enabled = bool(cfg.get("enabled", False)) and bool(self.api_key)
         self.base_url = str(cfg.get("base_url", ""))
-        self.api_key = str(cfg.get("api_key", ""))
         self.model = str(cfg.get("model", "qwen-turbo"))
         self.timeout_sec = float(cfg.get("timeout_sec", 5.0))
         self.persona_manager = persona_manager

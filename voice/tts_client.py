@@ -2,13 +2,14 @@
 
 优先级策略：
 1. P0 紧急预警优先命中本地预录缓存（voice/emergency_cache/*.wav|.mp3），零延迟零成本；
-2. 支持 console（纯打印调试）/ edge（edge-tts 免费合成）/ cloud（预留拟人 TTS）；
+2. 支持 console（纯打印调试）/ edge（免费 edge-tts）/ dashscope（阿里云百炼 CosyVoice）；
 3. 支持打断信号 cancel_current()（立即终止正在播放的音频子进程）。
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -26,10 +27,14 @@ class TtsClient:
         backend: str = "console",
         cache_dir: str | Path = "voice/emergency_cache",
         play_audio: bool = False,
+        api_key: str = "",
+        tts_model: str = "cosyvoice-v1",
     ) -> None:
         self.backend = backend
         self.cache_dir = Path(cache_dir)
         self.play_audio = play_audio
+        self.api_key = api_key or os.environ.get("DASHSCOPE_API_KEY", "")
+        self.tts_model = tts_model
         self.cache_hits = 0
         self.synth_count = 0
         self._proc: subprocess.Popen[bytes] | None = None
@@ -70,6 +75,11 @@ class TtsClient:
             self._synthesize_and_play_edge(output, voice_name)
             return "edge"
 
+        if self.backend == "dashscope":
+            self.synth_count += 1
+            self._synthesize_and_play_dashscope(output, voice_name)
+            return "dashscope"
+
         self.synth_count += 1
         print(f"[TTS:{self.backend}][{output.emotion}][P{int(output.priority)}] {output.text}")
         return self.backend
@@ -95,6 +105,33 @@ class TtsClient:
             self._play_file(tmp_path)
         except Exception as exc:
             print(f"[TTS:WARN] edge-tts 合成失败: {exc}")
+
+    def _synthesize_and_play_dashscope(self, output: PersonaOutput, voice_name: str) -> None:
+        print(f"[TTS:DASHSCOPE:{voice_name}][{output.emotion}][P{int(output.priority)}] {output.text}")
+        if not self.play_audio:
+            return
+        if not self.api_key:
+            print("[TTS:WARN] 未配置 DASHSCOPE_API_KEY，仅打印文本。")
+            return
+        try:
+            import dashscope
+            from dashscope.audio.tts_v2 import SpeechSynthesizer
+        except ImportError:
+            print("[TTS:WARN] 未安装 dashscope，仅打印文本。安装命令: pip install -e '.[voice]'")
+            return
+
+        dashscope.api_key = self.api_key
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+
+        try:
+            synthesizer = SpeechSynthesizer(model=self.tts_model, voice=voice_name)
+            audio_data = synthesizer.call(output.text)
+            if audio_data:
+                tmp_path.write_bytes(audio_data)
+                self._play_file(tmp_path)
+        except Exception as exc:
+            print(f"[TTS:WARN] 阿里云百炼 CosyVoice 合成失败: {exc}")
 
     def _play_file(self, audio_path: Path) -> None:
         self.cancel_current()

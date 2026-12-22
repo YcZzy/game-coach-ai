@@ -19,6 +19,7 @@ class PersonaProfile:
     voice: str
     system_prompt: str
     templates: dict[str, str]
+    cosyvoice_voice: str = "longxiaochun"
 
 
 class PersonaManager:
@@ -38,6 +39,7 @@ class PersonaManager:
                 id=pid,
                 name=str(data.get("name", pid)),
                 voice=str(data.get("voice", "zh-CN-YunxiNeural")),
+                cosyvoice_voice=str(data.get("cosyvoice_voice", "longxiaochun")),
                 system_prompt=str(data.get("system_prompt", "")).strip(),
                 templates={str(k): str(v) for k, v in (data.get("templates") or {}).items()},
             )

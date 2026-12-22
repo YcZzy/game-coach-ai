@@ -19,8 +19,8 @@ rules:
   farm_cooldown_sec: 60.0
   lane_tip_cooldown_sec: 90.0
 
-# 云端快 LLM（OpenAI 兼容接口：Qwen-Flash / 豆包 / DeepSeek）
-# 留空时自动使用本地人设模板兜底，零成本跑通闭环
+# 云端快 LLM（阿里云百炼 DashScope OpenAI 兼容接口）
+# 也可直接设置环境变量 DASHSCOPE_API_KEY；留空时自动使用本地人设模板兜底
 llm:
   enabled: false
   base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
@@ -29,7 +29,10 @@ llm:
   timeout_sec: 5.0
 
 # 语音合成配置
+# backend: console（纯文字）| edge（免费 edge-tts）| dashscope（阿里云百炼 CosyVoice）
 tts:
-  backend: "console"   # console | edge | cloud
+  backend: "console"
   cache_dir: "voice/emergency_cache"
   play_audio: false
+  api_key: ""            # 留空时自动读取 llm.api_key 或环境变量 DASHSCOPE_API_KEY
+  model: "cosyvoice-v1"  # 可按百炼控制台开通情况改为 cosyvoice-v3-flash 等

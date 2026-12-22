@@ -25,6 +25,24 @@ from ui_bridge.vtuber_client import VtuberBridgeClient
 from voice.tts_client import TtsClient
 
 
+def _build_tts(cfg) -> TtsClient:
+    tts_cfg = cfg.tts
+    api_key = str(tts_cfg.get("api_key") or cfg.llm.get("api_key") or "")
+    return TtsClient(
+        backend=str(tts_cfg.get("backend", "console")),
+        cache_dir=str(tts_cfg.get("cache_dir", "voice/emergency_cache")),
+        play_audio=bool(tts_cfg.get("play_audio", False)),
+        api_key=api_key,
+        tts_model=str(tts_cfg.get("model", "cosyvoice-v1")),
+    )
+
+
+def _select_voice(personas: PersonaManager, tts: TtsClient) -> str:
+    if tts.backend == "dashscope":
+        return personas.current.cosyvoice_voice
+    return personas.current.voice
+
+
 def run_demo(persona_id: str | None = None) -> None:
     """模拟一局梦三国从开局对线 → 防 Gank → 刷钱 → BOSS → 推塔 → 击杀/死亡的全链路。"""
     cfg = load_config()
@@ -33,7 +51,7 @@ def run_demo(persona_id: str | None = None) -> None:
     kb = StrategyKnowledgeBase()
     memory = MemoryStore()
     bridge = VtuberBridgeClient(enabled=False)
-    tts = TtsClient(backend=cfg.tts.get("backend", "console"), cache_dir=cfg.tts.get("cache_dir", "voice/emergency_cache"))
+    tts = _build_tts(cfg)
     queue = EventPriorityQueue()
     fsm = GameStateMachine()
     adapter = M3GuoAdapter(rules_config=cfg.rules)
@@ -80,7 +98,7 @@ def run_demo(persona_id: str | None = None) -> None:
                 boss_count += 1
             hints = kb.search("m3guo", pending.event.split("_")[0])
             out = llm.phrase_event(pending, strategy_hint=hints[0] if hints else "")
-            tts.speak(out, voice_name=personas.current.voice)
+            tts.speak(out, voice_name=_select_voice(personas, tts))
             bridge.push_speech(out)
 
     fsm.transition_to(GamePhase.POST_GAME)
@@ -95,7 +113,7 @@ def run_demo(persona_id: str | None = None) -> None:
         result="loss",
     )
     memory.save_match(record)
-    tts.speak(summary_out, voice_name=personas.current.voice)
+    tts.speak(summary_out, voice_name=_select_voice(personas, tts))
     bridge.push_speech(summary_out)
     print(f"[MEMORY] {memory.build_player_context()}")
     memory.close()
@@ -113,7 +131,7 @@ def run_live(persona_id: str | None = None) -> None:
     )
     personas = PersonaManager(default_persona=persona_id or cfg.persona)
     llm = FastLlmClient(cfg.llm, personas)
-    tts = TtsClient(backend=cfg.tts.get("backend", "console"), cache_dir=cfg.tts.get("cache_dir", "voice/emergency_cache"))
+    tts = _build_tts(cfg)
     queue = EventPriorityQueue()
     interval = 1.0 / max(0.5, float(cfg.vision.get("fast_fps", 2.5)))
 
@@ -129,7 +147,7 @@ def run_live(persona_id: str | None = None) -> None:
                     tts.cancel_current()
             while (pending := queue.pop()) is not None:
                 out = llm.phrase_event(pending)
-                tts.speak(out, voice_name=personas.current.voice)
+                tts.speak(out, voice_name=_select_voice(personas, tts))
             sleep_for = max(0.0, interval - (time.time() - t0))
             time.sleep(sleep_for)
     except KeyboardInterrupt:
@@ -142,11 +160,7 @@ def run_chat(persona_id: str | None = None) -> None:
     personas = PersonaManager(default_persona=persona_id or cfg.persona)
     llm = FastLlmClient(cfg.llm, personas)
     kb = StrategyKnowledgeBase()
-    tts = TtsClient(
-        backend=cfg.tts.get("backend", "console"),
-        cache_dir=cfg.tts.get("cache_dir", "voice/emergency_cache"),
-        play_audio=bool(cfg.tts.get("play_audio", False)),
-    )
+    tts = _build_tts(cfg)
 
     switch_map = {
         "老哥": "bro",
@@ -181,7 +195,7 @@ def run_chat(persona_id: str | None = None) -> None:
 
             hints = kb.search_query("m3guo", user_text)
             out = llm.answer_question(user_text, strategy_hints=hints, state_summary="娱乐模式对局中")
-            tts.speak(out, voice_name=personas.current.voice)
+            tts.speak(out, voice_name=_select_voice(personas, tts))
     finally:
         kb.close()
         print("已退出交互问答模式。")
