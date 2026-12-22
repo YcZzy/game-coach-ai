@@ -17,6 +17,7 @@ from core.priority_queue import EventPriorityQueue
 from core.state_machine import GameStateMachine
 from ui_bridge.vtuber_client import VtuberBridgeClient
 from voice.tts_client import TtsClient
+from voice.vad_asr import VoiceInputController, compute_pcm_rms, is_speech_active
 
 
 class TestCorePipeline(unittest.TestCase):
@@ -184,6 +185,43 @@ class TestCorePipeline(unittest.TestCase):
         channel = tts.speak(out, voice_name=pm.current.voice)
         self.assertEqual(channel, "dashscope_http")
         self.assertEqual(tts.synth_count, 1)
+
+    def test_hero_knowledge_rag_search(self) -> None:
+        kb = StrategyKnowledgeBase()
+        try:
+            hits = kb.search_query("m3guo", "关羽怎么出装")
+            self.assertGreaterEqual(len(hits), 1)
+            self.assertIn("关羽", hits[0])
+            hits_sima = kb.search_query("m3guo", "对面司马懿怎么打")
+            self.assertGreaterEqual(len(hits_sima), 1)
+            self.assertIn("司马懿", hits_sima[0])
+        finally:
+            kb.close()
+
+    def test_vad_energy_and_interrupt(self) -> None:
+        import struct
+
+        silent = struct.pack("<160h", *([0] * 160))
+        loud = struct.pack("<160h", *([6000] * 160))
+        self.assertEqual(compute_pcm_rms(silent), 0.0)
+        self.assertFalse(is_speech_active(silent))
+        self.assertTrue(is_speech_active(loud))
+
+        interrupted = []
+        vad = VoiceInputController(on_interrupt=lambda: interrupted.append(True), silence_frames_to_end=2)
+        self.assertEqual(vad.feed_pcm_frame(silent), "idle")
+        self.assertEqual(vad.feed_pcm_frame(loud), "speech_start")
+        self.assertEqual(len(interrupted), 1)
+        self.assertEqual(vad.feed_pcm_frame(loud), "speaking")
+        self.assertEqual(vad.feed_pcm_frame(silent), "speaking")
+        self.assertEqual(vad.feed_pcm_frame(silent), "speech_end")
+
+    def test_vtuber_bridge_persona_sync(self) -> None:
+        bridge = VtuberBridgeClient(enabled=False)
+        self.assertFalse(bridge.connect())
+        msg = bridge.sync_persona("coach", "冷静教练", "Ethan")
+        self.assertEqual(msg.type, "persona_change")
+        self.assertEqual(msg.payload["id"], "coach")
 
 
 if __name__ == "__main__":

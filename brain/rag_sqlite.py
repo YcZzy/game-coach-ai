@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import sqlite3
+
+HEROES_KNOWLEDGE_PATH = Path(__file__).resolve().parent.parent / "adapters" / "m3guo" / "heroes_knowledge.json"
 
 
 DEFAULT_TIPS = [
@@ -49,9 +52,19 @@ class StrategyKnowledgeBase:
     def _seed_defaults(self) -> None:
         cur = self._conn.execute("SELECT COUNT(*) FROM strategy_tips")
         if cur.fetchone()[0] == 0:
+            rows = list(DEFAULT_TIPS)
+            if HEROES_KNOWLEDGE_PATH.exists():
+                with HEROES_KNOWLEDGE_PATH.open("r", encoding="utf-8") as f:
+                    data = json.load(f)
+                for hero in data.get("heroes") or []:
+                    name = str(hero.get("name", "")).strip()
+                    tip = str(hero.get("tip", "")).strip()
+                    kw = str(hero.get("keywords", name)).strip()
+                    if name and tip:
+                        rows.append(("m3guo", f"英雄:{name}", kw, tip))
             self._conn.executemany(
                 "INSERT INTO strategy_tips (game, category, keywords, content) VALUES (?, ?, ?, ?)",
-                DEFAULT_TIPS,
+                rows,
             )
             self._conn.commit()
 

@@ -21,7 +21,7 @@
 - **大脑、人设与记忆层 (`brain/`)**
   - 内置 3 套人设 (`personas/`：`bro` 开黑老哥 `Dylan` / `coach` 冷静教练 `Ethan` / `companion` 元气陪玩 `Cherry`)
   - 纯标准库 HTTP 直连快 LLM 客户端 (`llm_client.py`，阿里云百炼 `qwen-flash`，支持事件润色与自由问答；无 API Key 自动模板 + 本地攻略库兜底)
-  - SQLite 攻略知识库 (`rag_sqlite.py`，预置娱乐模式炎魔/抢 2/防抓/推塔/掠夺刷钱/出装/游走词条，支持自然语言打分检索 `search_query`)
+  - SQLite 攻略知识库 (`rag_sqlite.py`，预置娱乐模式 7 类通用攻略 + 12 名高频英雄对位与出装 `heroes_knowledge.json`，支持自然语言打分检索 `search_query`)
   - SQLite 长期记忆 (`memory_store.py`) 与赛后复盘生成器 (`match_summary.py`)
 - **语音链路层 (`voice/`)**
   - 纯标准库 HTTP 直连 `qwen3-tts-flash` (`tts_client.py`：P0 本地预录语音缓存优先、支持 `console` / `dashscope_http` / 音频打断终止)
