@@ -36,3 +36,16 @@ tts:
   play_audio: false
   api_key: ""                 # 留空时自动读取 llm.api_key 或环境变量 DASHSCOPE_API_KEY
   model: "qwen3-tts-flash"
+
+# Windows 麦克风免提语音识别配置（纯标准库 HTTP 直连百炼 ASR）
+asr:
+  enabled: false
+  base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+  api_key: ""                 # 留空时自动共用 llm.api_key
+  model: "qwen-audio-3.0-asr-flash"
+  vad_threshold: 0.025
+
+# Open-LLM-VTuber Live2D 桌宠 WebSocket 桥接
+ui_bridge:
+  enabled: false
+  ws_url: "ws://127.0.0.1:12393/client-ws"

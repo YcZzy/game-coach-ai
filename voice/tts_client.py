@@ -58,6 +58,13 @@ class TtsClient:
 
     def cancel_current(self) -> None:
         """打断当前正在播放的语音。"""
+        if sys.platform == "win32":
+            try:
+                import winsound
+
+                winsound.PlaySound(None, winsound.SND_PURGE)
+            except Exception:
+                pass
         if self._proc is not None and self._proc.poll() is None:
             self._proc.terminate()
             self._proc = None
@@ -139,6 +146,15 @@ class TtsClient:
 
     def _play_file(self, audio_path: Path) -> None:
         self.cancel_current()
+        # Windows 优先使用标准库 winsound（零外部依赖、支持毫秒级打断 .wav）
+        if sys.platform == "win32" and audio_path.suffix.lower() == ".wav":
+            try:
+                import winsound
+
+                winsound.PlaySound(str(audio_path), winsound.SND_FILENAME | winsound.SND_ASYNC)
+                return
+            except Exception as exc:
+                print(f"[TTS:WARN] winsound 播放失败，尝试回退播放器: {exc}")
         if sys.platform == "darwin" and shutil.which("afplay"):
             self._proc = subprocess.Popen(["afplay", str(audio_path)])
         elif shutil.which("ffplay"):
@@ -146,4 +162,4 @@ class TtsClient:
                 ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(audio_path)]
             )
         else:
-            print(f"[TTS:WARN] 未找到本地音频播放器（afplay/ffplay），跳过播放: {audio_path}")
+            print(f"[TTS:WARN] 未找到本地音频播放器（winsound/ffplay），跳过播放: {audio_path}")

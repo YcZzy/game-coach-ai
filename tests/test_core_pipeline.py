@@ -16,8 +16,10 @@ from core.events import EventPriority, GameEvent, GamePhase, GameStateSnapshot
 from core.priority_queue import EventPriorityQueue
 from core.state_machine import GameStateMachine
 from ui_bridge.vtuber_client import VtuberBridgeClient
+from voice.asr_client import DashScopeAsrClient, pcm_to_wav_bytes
 from voice.tts_client import TtsClient
 from voice.vad_asr import VoiceInputController, compute_pcm_rms, is_speech_active
+from voice.win_mic import WindowsMicListener
 
 
 class TestCorePipeline(unittest.TestCase):
@@ -228,6 +230,25 @@ class TestCorePipeline(unittest.TestCase):
         msg = bridge.sync_persona("coach", "冷静教练", "Ethan")
         self.assertEqual(msg.type, "persona_change")
         self.assertEqual(msg.payload["id"], "coach")
+
+    def test_windows_mic_and_pcm_to_wav(self) -> None:
+        import struct
+
+        silent = struct.pack("<160h", *([0] * 160))
+        loud = struct.pack("<160h", *([6000] * 160))
+        wav = pcm_to_wav_bytes(loud, sample_rate=16000, channels=1)
+        self.assertTrue(wav.startswith(b"RIFF"))
+        self.assertIn(b"WAVE", wav[:16])
+
+        asr = DashScopeAsrClient({"enabled": False})
+        self.assertEqual(asr.transcribe_wav(wav), "")
+
+        interrupted = []
+        mic = WindowsMicListener(asr_client=asr, on_interrupt=lambda: interrupted.append(True), silence_frames_to_end=2)
+        self.assertIsNone(mic.process_frame(loud))
+        self.assertEqual(len(interrupted), 1)
+        self.assertIsNone(mic.process_frame(silent))
+        self.assertIsNone(mic.process_frame(silent))
 
 
 if __name__ == "__main__":

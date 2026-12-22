@@ -22,7 +22,9 @@ from core.events import GamePhase, GameStateSnapshot
 from core.priority_queue import EventPriorityQueue
 from core.state_machine import GameStateMachine
 from ui_bridge.vtuber_client import VtuberBridgeClient
+from voice.asr_client import DashScopeAsrClient
 from voice.tts_client import TtsClient
+from voice.win_mic import WindowsMicListener
 
 
 def _build_tts(cfg) -> TtsClient:
@@ -159,6 +161,12 @@ def run_chat(persona_id: str | None = None) -> None:
     llm = FastLlmClient(cfg.llm, personas)
     kb = StrategyKnowledgeBase()
     tts = _build_tts(cfg)
+    bridge = VtuberBridgeClient(
+        enabled=bool(cfg.ui_bridge.get("enabled", False)),
+        ws_url=str(cfg.ui_bridge.get("ws_url", "ws://127.0.0.1:12393/client-ws")),
+    )
+    bridge.connect()
+    bridge.sync_persona(personas.current.id, personas.current.name, personas.current.voice)
 
     switch_map = {
         "老哥": "bro",
@@ -184,24 +192,67 @@ def run_chat(persona_id: str | None = None) -> None:
                 break
 
             tts.cancel_current()
+            bridge.push_interrupt()
             if "切换" in user_text:
                 target = next((pid for kw, pid in switch_map.items() if kw in user_text.lower()), None)
                 if target:
                     prof = personas.switch(target)
+                    bridge.sync_persona(prof.id, prof.name, prof.voice)
                     print(f"[PERSONA] 已切换为：{prof.name} ({prof.id})")
                     continue
 
             hints = kb.search_query("m3guo", user_text)
             out = llm.answer_question(user_text, strategy_hints=hints, state_summary="娱乐模式对局中")
             tts.speak(out, voice_name=_select_voice(personas, tts))
+            bridge.push_speech(out)
     finally:
+        bridge.disconnect()
         kb.close()
         print("已退出交互问答模式。")
 
 
+def run_mic(persona_id: str | None = None) -> None:
+    """Windows 麦克风免提语音对话与打断模式。"""
+    cfg = load_config()
+    personas = PersonaManager(default_persona=persona_id or cfg.persona)
+    llm = FastLlmClient(cfg.llm, personas)
+    kb = StrategyKnowledgeBase()
+    tts = _build_tts(cfg)
+    asr = DashScopeAsrClient(cfg.asr, fallback_api_key=str(cfg.llm.get("api_key") or ""))
+    bridge = VtuberBridgeClient(
+        enabled=bool(cfg.ui_bridge.get("enabled", False)),
+        ws_url=str(cfg.ui_bridge.get("ws_url", "ws://127.0.0.1:12393/client-ws")),
+    )
+    bridge.connect()
+    bridge.sync_persona(personas.current.id, personas.current.name, personas.current.voice)
+
+    def _on_interrupt() -> None:
+        tts.cancel_current()
+        bridge.push_interrupt()
+
+    def _on_transcript(text: str) -> None:
+        print(f"你(语音)> {text}")
+        hints = kb.search_query("m3guo", text)
+        out = llm.answer_question(text, strategy_hints=hints, state_summary="娱乐模式对局中")
+        tts.speak(out, voice_name=_select_voice(personas, tts))
+        bridge.push_speech(out)
+
+    listener = WindowsMicListener(
+        asr_client=asr,
+        on_interrupt=_on_interrupt,
+        on_transcript=_on_transcript,
+        vad_threshold=float(cfg.asr.get("vad_threshold", 0.025)),
+    )
+    try:
+        listener.run_forever()
+    finally:
+        bridge.disconnect()
+        kb.close()
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Game Coach AI - 《梦三国 2》实时战术教练与陪玩助手")
-    parser.add_argument("--mode", choices=["demo", "chat", "live"], default="demo", help="运行模式")
+    parser = argparse.ArgumentParser(description="Game Coach AI - 《梦三国 2》Windows 实时战术教练与陪玩助手")
+    parser.add_argument("--mode", choices=["demo", "chat", "mic", "live"], default="demo", help="运行模式")
     parser.add_argument("--persona", choices=["bro", "coach", "companion"], default=None, help="人设切换")
     args = parser.parse_args()
 
@@ -209,6 +260,8 @@ def main() -> None:
         run_demo(args.persona)
     elif args.mode == "chat":
         run_chat(args.persona)
+    elif args.mode == "mic":
+        run_mic(args.persona)
     else:
         run_live(args.persona)
 

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "game-coach-ai"
 version = "0.1.0"
-description = "《梦三国 2》实时战术教练与 AI 游戏陪玩助手"
+description = "《梦三国 2》Windows 实时战术教练与 AI 游戏陪玩助手"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
@@ -16,6 +16,10 @@ vision = [
     "numpy>=1.26.0",
     "opencv-python>=4.9.0",
     "rapidocr-onnxruntime>=1.3.0",
+]
+windows = [
+    "sounddevice>=0.4.6",
+    "websockets>=12.0",
 ]
 dev = [
     "pytest>=8.0.0",

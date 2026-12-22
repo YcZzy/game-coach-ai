@@ -24,8 +24,10 @@ class AppConfig:
             "lane_tip_cooldown_sec": 90.0,
         }
     )
-    llm: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "base_url": "", "api_key": "", "model": "qwen-turbo", "timeout_sec": 5.0})
-    tts: dict[str, Any] = field(default_factory=lambda: {"backend": "console", "cache_dir": "voice/emergency_cache", "play_audio": False})
+    llm: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "base_url": "", "api_key": "", "model": "qwen-flash", "timeout_sec": 8.0})
+    tts: dict[str, Any] = field(default_factory=lambda: {"backend": "console", "cache_dir": "voice/emergency_cache", "play_audio": False, "model": "qwen3-tts-flash"})
+    asr: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "base_url": "", "api_key": "", "model": "qwen-audio-3.0-asr-flash", "vad_threshold": 0.025})
+    ui_bridge: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "ws_url": "ws://127.0.0.1:12393/client-ws"})
 
 
 def load_config(path: str | Path | None = None) -> AppConfig:
@@ -49,4 +51,6 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         rules={**defaults.rules, **(raw.get("rules") or {})},
         llm={**defaults.llm, **(raw.get("llm") or {})},
         tts={**defaults.tts, **(raw.get("tts") or {})},
+        asr={**defaults.asr, **(raw.get("asr") or {})},
+        ui_bridge={**defaults.ui_bridge, **(raw.get("ui_bridge") or {})},
     )
