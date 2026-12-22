@@ -195,6 +195,12 @@ class TestCorePipeline(unittest.TestCase):
             hits_sima = kb.search_query("m3guo", "对面司马懿怎么打")
             self.assertGreaterEqual(len(hits_sima), 1)
             self.assertIn("司马懿", hits_sima[0])
+            hits_new = kb.search_query("m3guo", "打野出什么猎空爪还是金沙影")
+            self.assertGreaterEqual(len(hits_new), 1)
+            self.assertIn("猎空爪", hits_new[0])
+            hits_bear = kb.search_query("m3guo", "熊王黑墨怎么打")
+            self.assertGreaterEqual(len(hits_bear), 1)
+            self.assertIn("打断", hits_bear[0])
         finally:
             kb.close()
 

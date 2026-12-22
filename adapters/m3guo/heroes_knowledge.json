@@ -1,7 +1,8 @@
 {
   "game": "m3guo",
   "mode": "entertainment",
-  "description": "《梦三国 2》娱乐模式高频英雄定位、核心装与对线要点（后续可随时增删）",
+  "updated_at": "2026-12",
+  "description": "《梦三国 2》娱乐模式高频英雄定位、核心装与对线要点（已核对近年装备环境；具体数值随月度补丁微调）",
   "heroes": [
     {
       "name": "关羽",

@@ -123,7 +123,9 @@ class FastLlmClient:
             f"当前对局状态：{state_summary or '未知'}\n"
             f"参考攻略：{hint_text}\n"
             f"玩家提问：{question}\n"
-            "请用一句适合语音播报的简短口语回答（不超过 35 字），不要解释、不要加引号。"
+            "要求：\n"
+            "1. 必须严格遵守参考攻略里的动作方向与结论（例如说站小兵后面就绝不能说别站小兵后面），严禁反转或编造数值。\n"
+            "2. 用一句适合语音播报的简短口语回答（不超过 35 字），不要解释、不要加引号。"
         )
         try:
             content = self._chat_completion(profile.system_prompt, user_prompt, max_tokens=80, temperature=0.6)
