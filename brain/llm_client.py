@@ -74,3 +74,70 @@ class FastLlmClient:
             # 云端超时或异常时无缝降级回本地模板，绝不打断游戏体验
             pass
         return base_output
+
+    def answer_question(
+        self,
+        question: str,
+        strategy_hints: list[str] | None = None,
+        state_summary: str = "",
+    ) -> PersonaOutput:
+        """回答玩家对局中的自由提问（结合攻略库与当前状态）。"""
+        hints = [h for h in (strategy_hints or []) if h]
+        profile = self.persona_manager.current
+
+        # 本地兜底回答（未配置 LLM API Key 时直接基于 RAG 给出简短回答）
+        if hints:
+            prefix = {
+                "bro": "听我的：",
+                "coach": "建议：",
+                "companion": "我的建议是呀，",
+            }.get(profile.id, "")
+            fallback_text = f"{prefix}{hints[0]}"
+        else:
+            fallback_text = {
+                "bro": "这波先稳住补刀看小地图，等会儿有机会再上！",
+                "coach": "当前信息不足，优先保证补刀、视野与自身存活。",
+                "companion": "先稳稳发育看好小地图呀，有危险我会马上喊你哒~",
+            }.get(profile.id, "先稳住发育，注意小地图。")
+
+        output = PersonaOutput(
+            text=fallback_text,
+            emotion="calm",
+            intensity=0.6,
+            priority=EventPriority.P2_ADVICE,
+            source_event="user_question",
+            used_llm=False,
+        )
+        if not self.enabled:
+            return output
+
+        client = self._ensure_client()
+        if client is None:
+            return output
+
+        hint_text = "；".join(hints) if hints else "无"
+        user_prompt = (
+            f"游戏：《梦三国 2》娱乐模式\n"
+            f"当前对局状态：{state_summary or '未知'}\n"
+            f"参考攻略：{hint_text}\n"
+            f"玩家提问：{question}\n"
+            "请用一句适合语音播报的简短口语回答（不超过 35 字），不要解释、不要加引号。"
+        )
+        try:
+            resp = client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": profile.system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                max_tokens=80,
+                temperature=0.6,
+            )
+            content = (resp.choices[0].message.content or "").strip()
+            if content:
+                self.call_count += 1
+                output.text = content
+                output.used_llm = True
+        except Exception:
+            pass
+        return output

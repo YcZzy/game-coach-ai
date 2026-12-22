@@ -1,6 +1,6 @@
-# Game Coach AI · 梦三国优先实时战术教练与陪玩助手
+# Game Coach AI · 《梦三国 2》实时战术教练与陪玩助手
 
-面向 PC 端游的**外置纯视觉战术教练 + AI 陪玩助手**（首发适配 **《梦三国》**，预留 **LOL** 插件口）。
+面向 **《梦三国 2》（娱乐模式优先）** 的**外置纯视觉战术教练 + AI 陪玩助手**。
 
 > **核心原则**：不读内存、不注入 DLL、不抓包、不代操、不在游戏画面上画敌方透视框。  
 > **决策交给确定性规则引擎（稳、准、0 成本），表达交给大模型（懂梗、有人味）。**
@@ -8,11 +8,10 @@
 ## 当前进度（Phase 1 · 最小闭环骨架）
 
 - **核心调度层 (`core/`)**：统一事件协议、事件总线、P0–P3 优先级冷却队列（支持 P0 打断）、对局生命周期状态机
-- **梦三国适配器 (`adapters/m3guo/`)**：分辨率自适应 ROI 配置、小地图敌方头像消失计时（防 Gank）、双速抓屏框架、OCR 封装、战术规则引擎（防抓 / BOSS / 推塔 / 刷钱 / 对线 / 击杀死亡）
-- **LOL 预留适配器 (`adapters/lol/`)**：预留 Riot Live Client Data API 插件口
-- **大脑与人设层 (`brain/`)**：内置 3 套人设（`bro` 开黑老哥 / `coach` 专业教练 / `companion` 二次元陪玩）、OpenAI 兼容快 LLM 客户端（无 Key 自动模板兜底）、SQLite 攻略知识库检索
+- **梦三国 2 适配器 (`adapters/m3guo/`)**：分辨率自适应 ROI 配置、小地图敌方头像消失计时（防 Gank）、双速抓屏框架、OCR 封装、娱乐模式可配置 BOSS 时间轴（`boss_schedule.json`）、战术规则引擎（防抓 / BOSS / 炎魔 / 推塔 / 刷钱 / 对线 / 游走 / 击杀死亡）
+- **大脑与人设层 (`brain/`)**：内置 3 套人设（`bro` 开黑老哥 / `coach` 专业教练 / `companion` 二次元陪玩）、OpenAI 兼容快 LLM 客户端（含自由问答 + 无 Key 本地攻略库兜底）、SQLite 攻略知识库
 - **语音链路层 (`voice/`)**：P0 本地预录语音缓存优先、`edge-tts` 与控制台模拟输出、VAD/ASR 打断接口骨架
-- **内测调试工具 (`tools/`)**：可视化拖拽框选 ROI 标定工具、离线录屏回放测试器
+- **内测调试工具 (`tools/`)**：可视化拖拽框选 ROI 标定工具、离线录屏回放测试器、P0 预录语音批量生成工具
 
 ## 快速开始
 
@@ -28,6 +27,14 @@ python3 main.py --mode demo --persona bro
 python3 main.py --mode demo --persona coach
 python3 main.py --mode demo --persona companion
 ```
+
+### 1.1 交互式问答演练（直接打字模拟对局喊话 + 人设切换）
+
+```bash
+python3 main.py --mode chat --persona bro
+```
+
+输入例如：`炎魔怎么抢`、`出跳石还是红甲`、`切换教练`、`切换陪玩`。
 
 ### 2. 安装可选依赖（视觉 / 语音 / 云端 LLM）
 
@@ -64,8 +71,7 @@ game-coach-ai/
 ├── core/                      # 统一事件协议、总线、优先级队列、状态机
 ├── adapters/
 │   ├── base.py                # GameAdapter 抽象基类
-│   ├── m3guo/                 # 梦三国纯视觉适配器与战术规则引擎
-│   └── lol/                   # LOL 预留插件口
+│   └── m3guo/                 # 《梦三国 2》纯视觉适配器与战术规则引擎
 ├── brain/
 │   ├── personas/              # bro / coach / companion 三套人设
 │   ├── persona_manager.py     # 人设管理与模板兜底

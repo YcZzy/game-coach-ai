@@ -7,6 +7,7 @@ import unittest
 from adapters.m3guo.minimap_tracker import MinimapTracker
 from adapters.m3guo.ocr_reader import parse_gold, parse_kda, parse_match_clock
 from adapters.m3guo.rules import M3GuoRuleEngine
+from brain.llm_client import FastLlmClient
 from brain.persona_manager import PersonaManager
 from brain.rag_sqlite import StrategyKnowledgeBase
 from core.events import EventPriority, GameEvent, GamePhase, GameStateSnapshot
@@ -125,6 +126,22 @@ class TestCorePipeline(unittest.TestCase):
             self.assertGreaterEqual(len(hits), 1)
             hits_item = kb.search("m3guo", "跳石")
             self.assertGreaterEqual(len(hits_item), 1)
+            natural_hits = kb.search_query("m3guo", "我现在出跳石还是红甲好")
+            self.assertGreaterEqual(len(natural_hits), 1)
+            self.assertIn("跳石", natural_hits[0])
+        finally:
+            kb.close()
+
+    def test_free_qa_fallback_with_rag(self) -> None:
+        pm = PersonaManager(default_persona="coach")
+        llm = FastLlmClient({"enabled": False}, pm)
+        kb = StrategyKnowledgeBase()
+        try:
+            hints = kb.search_query("m3guo", "炎魔怎么抢")
+            out = llm.answer_question("炎魔怎么抢", strategy_hints=hints)
+            self.assertFalse(out.used_llm)
+            self.assertIn("炎魔", out.text)
+            self.assertTrue(out.text.startswith("建议："))
         finally:
             kb.close()
 

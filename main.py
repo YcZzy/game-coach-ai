@@ -103,14 +103,67 @@ def run_live(persona_id: str | None = None) -> None:
         print("\n已停止实时模式。")
 
 
+def run_chat(persona_id: str | None = None) -> None:
+    """交互式命令行问答演练模式（模拟免提喊话、打断与人设切换）。"""
+    cfg = load_config()
+    personas = PersonaManager(default_persona=persona_id or cfg.persona)
+    llm = FastLlmClient(cfg.llm, personas)
+    kb = StrategyKnowledgeBase()
+    tts = TtsClient(
+        backend=cfg.tts.get("backend", "console"),
+        cache_dir=cfg.tts.get("cache_dir", "voice/emergency_cache"),
+        play_audio=bool(cfg.tts.get("play_audio", False)),
+    )
+
+    switch_map = {
+        "老哥": "bro",
+        "bro": "bro",
+        "教练": "coach",
+        "coach": "coach",
+        "陪玩": "companion",
+        "companion": "companion",
+    }
+
+    print(f"\n=== 交互问答模式 | 游戏: 《梦三国 2》 | 当前人设: {personas.current.name} ({personas.current.id}) ===")
+    print("提示：输入问题直接提问（如：炎魔怎么抢 / 出跳石还是红甲），输入「切换教练/老哥/陪玩」换人设，输入 quit 退出。\n")
+
+    try:
+        while True:
+            try:
+                user_text = input("你> ").strip()
+            except EOFError:
+                break
+            if not user_text:
+                continue
+            if user_text.lower() in {"quit", "exit", "q"}:
+                break
+
+            tts.cancel_current()
+            if "切换" in user_text:
+                target = next((pid for kw, pid in switch_map.items() if kw in user_text.lower()), None)
+                if target:
+                    prof = personas.switch(target)
+                    print(f"[PERSONA] 已切换为：{prof.name} ({prof.id})")
+                    continue
+
+            hints = kb.search_query("m3guo", user_text)
+            out = llm.answer_question(user_text, strategy_hints=hints, state_summary="娱乐模式对局中")
+            tts.speak(out, voice_name=personas.current.voice)
+    finally:
+        kb.close()
+        print("已退出交互问答模式。")
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Game Coach AI - 实时战术教练与陪玩助手")
-    parser.add_argument("--mode", choices=["demo", "live"], default="demo", help="运行模式")
+    parser = argparse.ArgumentParser(description="Game Coach AI - 《梦三国 2》实时战术教练与陪玩助手")
+    parser.add_argument("--mode", choices=["demo", "chat", "live"], default="demo", help="运行模式")
     parser.add_argument("--persona", choices=["bro", "coach", "companion"], default=None, help="人设切换")
     args = parser.parse_args()
 
     if args.mode == "demo":
         run_demo(args.persona)
+    elif args.mode == "chat":
+        run_chat(args.persona)
     else:
         run_live(args.persona)
 

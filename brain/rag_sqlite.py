@@ -67,5 +67,25 @@ class StrategyKnowledgeBase:
         )
         return [row[0] for row in cur.fetchall()]
 
+    def search_query(self, game: str, question: str, limit: int = 2) -> list[str]:
+        """面向自然语言提问的轻量关键词打分检索。"""
+        cur = self._conn.execute(
+            "SELECT category, keywords, content FROM strategy_tips WHERE game = ?",
+            (game,),
+        )
+        q_low = question.lower()
+        scored: list[tuple[int, str]] = []
+        for category, keywords, content in cur.fetchall():
+            score = 0
+            if category.lower() in q_low:
+                score += 3
+            for kw in str(keywords).split():
+                if kw.lower() in q_low:
+                    score += 4
+            if score > 0:
+                scored.append((score, content))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [content for _, content in scored[:limit]]
+
     def close(self) -> None:
         self._conn.close()

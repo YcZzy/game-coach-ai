@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "game-coach-ai"
 version = "0.1.0"
-description = "实时战术教练与 AI 游戏陪玩助手（梦三国首发，预留 LOL 插件口）"
+description = "《梦三国 2》实时战术教练与 AI 游戏陪玩助手"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
