@@ -1,0 +1,23 @@
+{
+  "entertainment": {
+    "description": "《梦三国》娱乐无双默认节奏时间轴（不同版本若有微调，直接修改 spawn_sec 即可）",
+    "bosses": [
+      {
+        "id": "boss_wave_1",
+        "name": "第一波BOSS",
+        "spawn_sec": 750,
+        "warn_before_sec": 30,
+        "tip": "提前清线占视野，注意防抢与集合站位。"
+      },
+      {
+        "id": "yanmo_wave_2",
+        "name": "炎魔",
+        "spawn_sec": 1050,
+        "warn_before_sec": 35,
+        "tip": "炎魔掉落道具敌我都能抢，确保视野和控线再开。"
+      }
+    ],
+    "roam_window_sec": 240,
+    "item_gold_thresholds": [1800, 2800, 4200]
+  }
+}

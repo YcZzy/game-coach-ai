@@ -9,7 +9,9 @@ vision:
   roi_profile: "default"
 
 # 战术预警阈值（宁可保守少说，绝不乱报警）
+# 注：娱乐模式 BOSS 刷新时间请在 adapters/m3guo/boss_schedule.json 按当前版本调整
 rules:
+  mode: entertainment
   gank_missing_sec: 8.0
   gank_cooldown_sec: 18.0
   boss_warn_before_sec: 30

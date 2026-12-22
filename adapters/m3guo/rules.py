@@ -2,14 +2,28 @@
 
 核心理念：
 - 战术“要不要报、什么时候报”由本地确定性规则决定（稳、快、0 成本、不瞎说）；
+- BOSS 时间轴外置到 boss_schedule.json，版本更新改配置即可，不写死代码；
 - 大脑层 LLM 只负责把这里的事件翻译成自然人话。
 """
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 from core.events import EventPriority, GameEvent, GamePhase, GameStateSnapshot
+
+DEFAULT_BOSS_SCHEDULE_PATH = Path(__file__).with_name("boss_schedule.json")
+
+
+def load_boss_schedule(mode: str = "entertainment", path: Path | None = None) -> dict[str, Any]:
+    cfg_path = path or DEFAULT_BOSS_SCHEDULE_PATH
+    if not cfg_path.exists():
+        return {}
+    with cfg_path.open("r", encoding="utf-8") as f:
+        data = json.load(f)
+    return dict(data.get(mode) or data.get("entertainment") or {})
 
 
 class M3GuoRuleEngine:
@@ -17,6 +31,9 @@ class M3GuoRuleEngine:
 
     def __init__(self, rules_config: dict[str, Any] | None = None) -> None:
         cfg = rules_config or {}
+        mode = str(cfg.get("mode", "entertainment"))
+        schedule = load_boss_schedule(mode)
+
         self.gank_missing_sec: float = float(cfg.get("gank_missing_sec", 8.0))
         self.gank_cooldown_sec: float = float(cfg.get("gank_cooldown_sec", 18.0))
         self.boss_warn_before_sec: int = int(cfg.get("boss_warn_before_sec", 30))
@@ -24,10 +41,33 @@ class M3GuoRuleEngine:
         self.farm_cooldown_sec: float = float(cfg.get("farm_cooldown_sec", 60.0))
         self.lane_tip_cooldown_sec: float = float(cfg.get("lane_tip_cooldown_sec", 90.0))
 
-        # 常见 BOSS / 关键节奏节点（秒，可按梦三国模式如娱乐/官渡后续配置化）
-        self.boss_spawn_times: list[int] = [int(t) for t in cfg.get("boss_spawn_times", [480, 900, 1200])]
-        self._boss_warned: set[int] = set()
+        # 优先使用显式传入的 boss_spawn_times（兼容自定义配置/单测），否则使用 boss_schedule.json
+        if "boss_spawn_times" in cfg:
+            self.boss_events: list[dict[str, Any]] = [
+                {
+                    "id": f"boss_{int(t)}",
+                    "name": "炎魔" if int(t) >= 1000 else "BOSS",
+                    "spawn_sec": int(t),
+                    "warn_before_sec": self.boss_warn_before_sec,
+                    "tip": "提前清线占视野，注意防抢。",
+                }
+                for t in cfg["boss_spawn_times"]
+            ]
+        else:
+            raw_bosses = schedule.get("bosses") or [
+                {"id": "boss_wave_1", "name": "第一波BOSS", "spawn_sec": 750, "warn_before_sec": 30, "tip": "提前清线占视野。"},
+                {"id": "yanmo_wave_2", "name": "炎魔", "spawn_sec": 1050, "warn_before_sec": 35, "tip": "注意防抢精魄/号角。"},
+            ]
+            self.boss_events = list(raw_bosses)
+
+        self.roam_window_sec: int = int(cfg.get("roam_window_sec", schedule.get("roam_window_sec", 240)))
+        self.item_gold_thresholds: list[int] = [
+            int(g) for g in cfg.get("item_gold_thresholds", schedule.get("item_gold_thresholds", [1800, 2800, 4200]))
+        ]
+
+        self._boss_warned: set[str] = set()
         self._lane_tip_sent = False
+        self._roam_tip_sent = False
         self._prev_kills = 0
         self._prev_deaths = 0
         self._prev_gold = 0
@@ -35,6 +75,7 @@ class M3GuoRuleEngine:
     def reset(self) -> None:
         self._boss_warned.clear()
         self._lane_tip_sent = False
+        self._roam_tip_sent = False
         self._prev_kills = 0
         self._prev_deaths = 0
         self._prev_gold = 0
@@ -87,22 +128,32 @@ class M3GuoRuleEngine:
                 )
             )
 
-        # 3. P1：BOSS 刷新节点提前预警
-        for spawn_ts in self.boss_spawn_times:
-            if spawn_ts in self._boss_warned:
+        # 3. P1：BOSS / 炎魔刷新节点提前预警
+        for boss in self.boss_events:
+            boss_id = str(boss.get("id", boss.get("spawn_sec")))
+            if boss_id in self._boss_warned:
                 continue
+            spawn_ts = int(boss["spawn_sec"])
+            warn_before = int(boss.get("warn_before_sec", self.boss_warn_before_sec))
             remain = spawn_ts - snap.match_time_sec
-            if 0 < remain <= self.boss_warn_before_sec:
-                self._boss_warned.add(spawn_ts)
+            if 0 < remain <= warn_before:
+                self._boss_warned.add(boss_id)
                 events.append(
                     GameEvent(
                         game=snap.game,
                         event="boss_upcoming",
                         priority=EventPriority.P1_OBJECTIVE,
-                        data={"spawn_sec": spawn_ts, "remain_sec": int(remain), "enemies_alive": snap.enemies_alive},
+                        data={
+                            "boss_id": boss_id,
+                            "boss_name": str(boss.get("name", "BOSS")),
+                            "spawn_sec": spawn_ts,
+                            "remain_sec": int(remain),
+                            "enemies_alive": snap.enemies_alive,
+                            "tip": str(boss.get("tip", "")),
+                        },
                         cooldown_sec=60.0,
                         timestamp=now,
-                        dedupe_key=f"{snap.game}:boss_upcoming:{spawn_ts}",
+                        dedupe_key=f"{snap.game}:boss_upcoming:{boss_id}",
                     )
                 )
 
@@ -134,9 +185,23 @@ class M3GuoRuleEngine:
                 )
             )
 
-        # 6. P2：刷钱节奏提醒（经济跨过关键装阈值，如 1800 / 2800 / 4200）
+        # 6. P2：游走节奏黄金期提醒（娱乐局约 4 分钟起，仅触发一次）
+        if not self._roam_tip_sent and self.roam_window_sec <= snap.match_time_sec < self.roam_window_sec + 45:
+            self._roam_tip_sent = True
+            events.append(
+                GameEvent(
+                    game=snap.game,
+                    event="roam_window_tip",
+                    priority=EventPriority.P2_ADVICE,
+                    data={"match_time_sec": int(snap.match_time_sec)},
+                    cooldown_sec=120.0,
+                    timestamp=now,
+                )
+            )
+
+        # 7. P2：刷钱节奏提醒（经济跨过关键装阈值）
         if snap.is_alive and snap.gold > 0:
-            for threshold in (1800, 2800, 4200):
+            for threshold in self.item_gold_thresholds:
                 if self._prev_gold < threshold <= snap.gold:
                     events.append(
                         GameEvent(
@@ -151,7 +216,7 @@ class M3GuoRuleEngine:
                     )
                     break
 
-        # 7. P3：情绪反馈（击杀 / 死亡）
+        # 8. P3：情绪反馈（击杀 / 死亡）
         if snap.kills > self._prev_kills:
             events.append(
                 GameEvent(

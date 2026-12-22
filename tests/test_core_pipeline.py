@@ -58,13 +58,27 @@ class TestCorePipeline(unittest.TestCase):
         missing2, _ = tracker.update(now=25.0, visible_positions={}, alive_map={"mid": False}, player_pos=(0.8, 0.8))
         self.assertNotIn("mid", missing2)
 
+    def test_m3guo_default_entertainment_boss_schedule(self) -> None:
+        engine = M3GuoRuleEngine({"mode": "entertainment"})
+        # 12:05 提前提醒 12:30 第一波 BOSS
+        ev1 = engine.evaluate(GameStateSnapshot(game="m3guo", timestamp=725.0, match_time_sec=725.0, phase=GamePhase.IN_GAME))
+        boss1 = [e for e in ev1 if e.event == "boss_upcoming"]
+        self.assertEqual(len(boss1), 1)
+        self.assertEqual(boss1[0].data["boss_name"], "第一波BOSS")
+
+        # 17:05 提前提醒 17:30 炎魔
+        ev2 = engine.evaluate(GameStateSnapshot(game="m3guo", timestamp=1025.0, match_time_sec=1025.0, phase=GamePhase.IN_GAME))
+        boss2 = [e for e in ev2 if e.event == "boss_upcoming"]
+        self.assertEqual(len(boss2), 1)
+        self.assertEqual(boss2[0].data["boss_name"], "炎魔")
+
     def test_m3guo_rules_gank_boss_tower_farm(self) -> None:
         engine = M3GuoRuleEngine({"gank_missing_sec": 8.0, "boss_warn_before_sec": 30, "tower_min_enemy_dead": 2})
 
         s1 = GameStateSnapshot(
             game="m3guo",
             timestamp=100.0,
-            match_time_sec=455.0,  # 距离 480s BOSS 刷新 25 秒
+            match_time_sec=725.0,  # 距离 12:30 (750s) 第一波 BOSS 刷新 25 秒
             phase=GamePhase.IN_GAME,
             player_hero="关羽",
             lane_enemy_hero="司马懿",
@@ -107,8 +121,10 @@ class TestCorePipeline(unittest.TestCase):
     def test_sqlite_rag_search(self) -> None:
         kb = StrategyKnowledgeBase()
         try:
-            hits = kb.search("m3guo", "BOSS")
+            hits = kb.search("m3guo", "炎魔")
             self.assertGreaterEqual(len(hits), 1)
+            hits_item = kb.search("m3guo", "跳石")
+            self.assertGreaterEqual(len(hits_item), 1)
         finally:
             kb.close()
 

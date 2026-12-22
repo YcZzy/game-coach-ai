@@ -40,14 +40,16 @@ def run_demo(persona_id: str | None = None) -> None:
     print(f"\n=== Demo 启动 | 游戏: 梦三国 | 人设: {personas.current.name} ({personas.current.id}) ===\n")
 
     demo_timeline = [
-        ("00:20 开局对线", GameStateSnapshot(game="m3guo", timestamp=20, match_time_sec=20, phase=GamePhase.IN_GAME, player_hero="关羽", lane_enemy_hero="司马懿", gold=650)),
+        ("00:20 开局对线抢 2", GameStateSnapshot(game="m3guo", timestamp=20, match_time_sec=20, phase=GamePhase.IN_GAME, player_hero="关羽", lane_enemy_hero="司马懿", gold=650)),
         ("03:45 对面中单消失 9s + 压线过深", GameStateSnapshot(game="m3guo", timestamp=225, match_time_sec=225, phase=GamePhase.IN_GAME, is_overextended=True, missing_enemies={"司马懿": 9.2}, gold=1200)),
         ("03:48 同事件冷却期（应被去重过滤）", GameStateSnapshot(game="m3guo", timestamp=228, match_time_sec=228, phase=GamePhase.IN_GAME, is_overextended=True, missing_enemies={"司马懿": 12.0}, gold=1220)),
+        ("04:05 进入游走黄金期", GameStateSnapshot(game="m3guo", timestamp=245, match_time_sec=245, phase=GamePhase.IN_GAME, gold=1420)),
         ("05:10 经济突破 1800 关键装阈值", GameStateSnapshot(game="m3guo", timestamp=310, match_time_sec=310, phase=GamePhase.IN_GAME, gold=1860)),
-        ("07:35 BOSS 刷新前 25 秒", GameStateSnapshot(game="m3guo", timestamp=455, match_time_sec=455, phase=GamePhase.IN_GAME, gold=2100)),
-        ("08:15 拿到击杀", GameStateSnapshot(game="m3guo", timestamp=495, match_time_sec=495, phase=GamePhase.IN_GAME, kills=1, enemies_alive=4, gold=2450)),
-        ("08:25 对面减员 2 人，推塔窗口", GameStateSnapshot(game="m3guo", timestamp=505, match_time_sec=505, phase=GamePhase.IN_GAME, kills=1, enemies_alive=3, hp_ratio=0.82, gold=2500)),
-        ("10:02 连续阵亡 3 次（触发安慰话术）", GameStateSnapshot(game="m3guo", timestamp=602, match_time_sec=602, phase=GamePhase.IN_GAME, kills=1, deaths=3, death_streak=3, enemies_alive=5, gold=2600)),
+        ("12:05 第一波 BOSS 刷新前 25 秒", GameStateSnapshot(game="m3guo", timestamp=725, match_time_sec=725, phase=GamePhase.IN_GAME, gold=2450)),
+        ("13:15 拿到击杀", GameStateSnapshot(game="m3guo", timestamp=795, match_time_sec=795, phase=GamePhase.IN_GAME, kills=1, enemies_alive=4, gold=2850)),
+        ("13:25 对面减员 2 人，推塔窗口", GameStateSnapshot(game="m3guo", timestamp=805, match_time_sec=805, phase=GamePhase.IN_GAME, kills=1, enemies_alive=3, hp_ratio=0.82, gold=2900)),
+        ("17:05 炎魔刷新前 25 秒", GameStateSnapshot(game="m3guo", timestamp=1025, match_time_sec=1025, phase=GamePhase.IN_GAME, kills=1, enemies_alive=5, gold=3400)),
+        ("18:02 连续阵亡 3 次（触发安慰话术）", GameStateSnapshot(game="m3guo", timestamp=1082, match_time_sec=1082, phase=GamePhase.IN_GAME, kills=1, deaths=3, death_streak=3, enemies_alive=5, gold=3500)),
     ]
 
     for label, snap in demo_timeline:
