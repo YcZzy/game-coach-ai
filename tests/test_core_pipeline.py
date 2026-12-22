@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 
+from adapters.m3guo.capture import list_roi_profiles, load_roi_profile, save_roi_profile
 from adapters.m3guo.minimap_tracker import MinimapTracker
 from adapters.m3guo.ocr_reader import parse_gold, parse_kda, parse_match_clock
 from adapters.m3guo.rules import M3GuoRuleEngine
@@ -15,6 +16,7 @@ from brain.rag_sqlite import StrategyKnowledgeBase
 from core.events import EventPriority, GameEvent, GamePhase, GameStateSnapshot
 from core.priority_queue import EventPriorityQueue
 from core.state_machine import GameStateMachine
+from tools.auto_calibrate import clamp_region, normalize_profile_key, parse_vlm_calibration_json
 from ui_bridge.vtuber_client import VtuberBridgeClient
 from voice.asr_client import DashScopeAsrClient, pcm_to_wav_bytes
 from voice.tts_client import TtsClient
@@ -278,6 +280,32 @@ class TestCorePipeline(unittest.TestCase):
         mic.process_frame(silent)
         mic.process_frame(silent)
         self.assertEqual(mic.submitted_count, 1)
+
+    def test_auto_calibrate_parse_and_profile_cache(self) -> None:
+        from pathlib import Path
+        import tempfile
+
+        self.assertEqual(normalize_profile_key("革新模式", "1920x1080"), "innovation_1920x1080")
+        self.assertEqual(normalize_profile_key("怀旧模式", "2560x1440"), "classic_2560x1440")
+        self.assertIsNone(clamp_region({"x": 0.1, "y": 0.1, "w": 0, "h": 0}))
+        clamped = clamp_region({"x": 0.9, "y": 0.9, "w": 0.5, "h": 0.5})
+        self.assertEqual(clamped, {"x": 0.9, "y": 0.9, "w": 0.1, "h": 0.1})
+
+        raw = """```json
+        {"ui_mode":"革新模式","regions":{"minimap":{"x":0.01,"y":0.72,"w":0.16,"h":0.26},"clock":{"x":0.46,"y":0.0,"w":0.08,"h":0.04},"gold":{"x":0,"y":0,"w":0,"h":0}}}
+        ```"""
+        ui_mode, regions = parse_vlm_calibration_json(raw)
+        self.assertEqual(ui_mode, "革新模式")
+        self.assertIn("minimap", regions)
+        self.assertIn("clock", regions)
+        self.assertNotIn("gold", regions)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "profiles.json"
+            save_roi_profile("innovation_1920x1080", regions, "test", path=p)
+            self.assertIn("innovation_1920x1080", list_roi_profiles(path=p))
+            loaded = load_roi_profile("innovation_1920x1080", path=p)
+            self.assertEqual(loaded["minimap"], regions["minimap"])
 
 
 if __name__ == "__main__":

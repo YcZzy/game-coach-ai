@@ -76,6 +76,10 @@ python3 tools/build_emergency_cache.py
 ### 6. 实机标定与离线录屏测试（后续接入截图/录屏时使用）
 
 ```bash
+# 推荐：首帧 VLM 自动识别 UI 模式（革新/怀旧）+ 区域比例并缓存
+python3 tools/auto_calibrate.py --image path/to/m3guo_frame.png --resolution 1920x1080
+
+# 手动备选：可视化拖拽框选
 python3 tools/roi_calibrator.py --image path/to/m3guo_frame.png --profile 1920x1080
 python3 tools/replay_tester.py --video path/to/m3guo_match.mp4 --persona coach
 ```

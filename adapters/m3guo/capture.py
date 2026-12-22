@@ -21,6 +21,37 @@ def load_roi_profile(profile_name: str = "default", path: Path | None = None) ->
     return dict(profile.get("regions", {}))
 
 
+def list_roi_profiles(path: Path | None = None) -> list[str]:
+    cfg_path = path or DEFAULT_PROFILE_PATH
+    if not cfg_path.exists():
+        return []
+    with cfg_path.open("r", encoding="utf-8") as f:
+        data = json.load(f)
+    return list(data.keys())
+
+
+def save_roi_profile(
+    profile_name: str,
+    regions: dict[str, dict[str, float]],
+    description: str = "",
+    path: Path | None = None,
+) -> Path:
+    """将标定好的归一化 ROI 坐标按 {模式}_{分辨率} 缓存写入 JSON。"""
+    cfg_path = path or DEFAULT_PROFILE_PATH
+    data: dict[str, Any] = {}
+    if cfg_path.exists():
+        with cfg_path.open("r", encoding="utf-8") as f:
+            data = json.load(f)
+    data[profile_name] = {
+        "description": description or f"自动保存的 ROI 配置 ({profile_name})",
+        "regions": regions,
+    }
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    with cfg_path.open("w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    return cfg_path
+
+
 def crop_region(frame: Any, region: dict[str, float]) -> Any:
     """按相对比例 (x, y, w, h) 裁剪 OpenCV/NumPy 图像。"""
     h, w = frame.shape[:2]
