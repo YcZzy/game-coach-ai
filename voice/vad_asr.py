@@ -29,7 +29,12 @@ def is_speech_active(pcm_s16le: bytes, threshold: float = 0.025) -> bool:
 
 
 class VoiceInputController:
-    """监听玩家说话并在开口瞬间触发打断回调。"""
+    """监听玩家说话并在开口瞬间触发打断回调。
+
+    可传入 ``gate``（SpeechGate）在能量 VAD 之外做人声特征门控：
+    - 需要连续 ``confirm_frames`` 帧人声候选才确认开口（避免单个爆音/鼓点打断播报）；
+    - 确认时若候选段能量近乎恒定（持续音/BGM 垫底）则拒绝，不触发打断。
+    """
 
     def __init__(
         self,
@@ -37,35 +42,68 @@ class VoiceInputController:
         on_transcript: Callable[[str], None] | None = None,
         vad_threshold: float = 0.025,
         silence_frames_to_end: int = 8,
+        gate: object | None = None,
+        confirm_frames: int = 1,
     ) -> None:
         self.on_interrupt = on_interrupt
         self.on_transcript = on_transcript
         self.vad_threshold = vad_threshold
         self.silence_frames_to_end = max(1, silence_frames_to_end)
+        self.gate = gate
+        self.confirm_frames = max(1, int(confirm_frames))
         self.running = False
         self._in_speech = False
         self._silence_count = 0
+        self._confirm_count = 0
 
     def feed_pcm_frame(self, pcm_s16le: bytes) -> str:
         """喂入一帧 PCM 音频，返回状态事件：idle | speech_start | speaking | speech_end。"""
-        active = is_speech_active(pcm_s16le, self.vad_threshold)
+        if self.gate is not None:
+            active = bool(self.gate.frame_is_voiced(pcm_s16le))
+        else:
+            active = is_speech_active(pcm_s16le, self.vad_threshold)
         if active:
             self._silence_count = 0
             if not self._in_speech:
+                self._confirm_count += 1
+                if self._confirm_count < self.confirm_frames:
+                    return "idle"
+                if self.gate is not None and self.gate.is_stationary():
+                    # 持续长音 / BGM 垫底 / 警报：不确认，也不打断正在播放的语音
+                    self.gate.clear_window()
+                    self._confirm_count = 0
+                    return "idle"
                 self._in_speech = True
+                self._confirm_count = 0
                 if self.on_interrupt:
                     self.on_interrupt()
                 return "speech_start"
             return "speaking"
 
-        if self._in_speech:
-            self._silence_count += 1
-            if self._silence_count >= self.silence_frames_to_end:
-                self._in_speech = False
-                self._silence_count = 0
-                return "speech_end"
-            return "speaking"
-        return "idle"
+        if not self._in_speech:
+            # 待确认阶段遇到音节间隙：逐帧衰减而非立即清零，避免吞掉正常说话
+            if self._confirm_count > 0:
+                self._confirm_count = max(0, self._confirm_count - 1)
+                if self._confirm_count == 0 and self.gate is not None:
+                    self.gate.clear_window()
+            return "idle"
+
+        self._silence_count += 1
+        if self._silence_count >= self.silence_frames_to_end:
+            self._in_speech = False
+            self._silence_count = 0
+            if self.gate is not None:
+                self.gate.clear_window()
+            return "speech_end"
+        return "speaking"
+
+    def reset(self) -> None:
+        """丢弃当前正在跟踪的语音段（例如 AI 自己正在播报、麦克风被静音时）。"""
+        self._in_speech = False
+        self._silence_count = 0
+        self._confirm_count = 0
+        if self.gate is not None:
+            self.gate.reset()
 
     def simulate_user_speech(self, text: str) -> None:
         """用于无麦克风环境下测试免提打断与提问链路。"""

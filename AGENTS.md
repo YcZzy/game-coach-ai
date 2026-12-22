@@ -20,11 +20,12 @@
 ## 关键模块职责
 
 - `core/`：统一事件协议 (`events.py`)、事件总线 (`event_bus.py`)、P0–P3 优先级冷却队列 (`priority_queue.py`)、生命周期状态机 (`state_machine.py`)、配置与最小 YAML 解析 (`config.py`, `yaml_loader.py`)。
-- `adapters/m3guo/`：分辨率自适应 ROI 比例 (`roi_profiles.json`)、小地图消失计时追踪 (`minimap_tracker.py`)、BOSS 时间轴 (`boss_schedule.json`)、规则引擎 (`rules.py`)、抓屏与 OCR 封装 (`capture.py`, `ocr_reader.py`)。
+- `adapters/m3guo/`：分辨率自适应 ROI 比例 (`roi_profiles.json`)、小地图消失计时追踪 (`minimap_tracker.py`)、BOSS 时间轴 (`boss_schedule.json`)、规则引擎 (`rules.py`)、抓屏与 OCR 封装 (`capture.py`, `ocr_reader.py`)、选人识别与推荐 (`hero_select.py`)、出装建议 (`item_advisor.py`)、官方 AI 资料库查询层 (`ai_kb.py` + `ai_kb/m3_ai_kb.json`)。
+- 官方资料库数据（梦三百科·AI智能资料库，`https://game.m3guo.com/` 公开静态接口，合规：不读内存/不抓包）：`tools/fetch_m3_ai_kb.py` 批量刷新 `ai_kb/m3_ai_kb.json`；版本更新后重跑即可同步 145 英雄出装/热度/装备价格，`rag_sqlite.py` 启动时同步进 `data/kb.db`。
 - `brain/`：3 套人设 (`personas/{bro,coach,companion}.yaml`)、人设管理 (`persona_manager.py`)、快 LLM 客户端与自由问答 (`llm_client.py`)、SQLite 攻略库 (`rag_sqlite.py`)、SQLite 长期记忆 (`memory_store.py`)、赛后复盘 (`match_summary.py`)。
 - `voice/`：TTS 与 P0 缓存优先 (`tts_client.py`)、VAD/ASR 打断接口骨架 (`vad_asr.py`)。
 - `ui_bridge/`：`Open-LLM-VTuber` / Live2D 桌宠桥接协议 (`vtuber_client.py`)。
-- `tools/`：ROI 标定器 (`roi_calibrator.py`)、离线视频回放测试器 (`replay_tester.py`)、P0 语音缓存生成 (`build_emergency_cache.py`)。
+- `tools/`：ROI 标定器 (`roi_calibrator.py`)、离线视频回放测试器 (`replay_tester.py`)、P0 语音缓存生成 (`build_emergency_cache.py`)、官网英雄头像抓取 (`fetch_hero_icons.py`)、官方 AI 资料库抓取 (`fetch_m3_ai_kb.py`)。
 
 ## 修改前后的必跑验证
 

@@ -55,6 +55,7 @@ class GameStateSnapshot:
     enemies_alive: int = 5
     missing_enemies: dict[str, float] = field(default_factory=dict)  # role/hero -> missing_sec
     danger_enemies_near: list[str] = field(default_factory=list)
+    enemy_heroes: list[str] = field(default_factory=list)  # 已识别到的敌方英雄（选人阵容/小地图头像）
     raw_meta: dict[str, Any] = field(default_factory=dict)
 
 

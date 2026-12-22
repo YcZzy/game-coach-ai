@@ -10,11 +10,11 @@ cd game-coach-ai
 copy config.example.yaml config.yaml
 ```
 
-编辑 `config.yaml`：
-- 填入你的阿里云百炼新 API Key 到 `llm.api_key`（`tts` 与 `asr` 留空会自动共用该 Key）
-- 设置 `llm.enabled: true`、`tts.backend: "dashscope_http"`、`tts.play_audio: true`
-- 如需免提麦克风语音对话，设置 `asr.enabled: true`
-- 如需联动 `Open-LLM-VTuber`，设置 `ui_bridge.enabled: true` 并核对 `ui_bridge.ws_url`
+编辑 `config.yaml`（默认已开启云端 LLM / TTS / ASR，只需补 Key）：
+- 推荐直接设置环境变量 `DASHSCOPE_API_KEY`，或把阿里云百炼 API Key 填入 `llm.api_key`（`tts` 与 `asr` 留空会自动共用该 Key）
+- `llm.enabled: true`、`tts.backend: "dashscope_http"`、`tts.play_audio: true`、`asr.enabled: true` 已默认配置
+- 未配置 Key 时会自动降级为本地模板与纯文字输出，不会报错中断
+- 如需联调 `Open-LLM-VTuber`，启动桌宠服务后再把 `ui_bridge.enabled` 设为 `true` 并核对 `ui_bridge.ws_url`
 
 ## 2. 安装 Windows 可选依赖
 

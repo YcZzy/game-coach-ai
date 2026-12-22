@@ -34,36 +34,38 @@ class DashScopeAsrClient:
         self.api_key = str(cfg.get("api_key") or fallback_api_key or os.environ.get("DASHSCOPE_API_KEY", ""))
         self.enabled = bool(cfg.get("enabled", False)) and bool(self.api_key)
         self.base_url = str(cfg.get("base_url") or "https://dashscope.aliyuncs.com/compatible-mode/v1").rstrip("/")
-        self.model = str(cfg.get("model") or "qwen-audio-3.0-asr-flash")
+        self.model = str(cfg.get("model") or "qwen3-asr-flash")
         self.timeout_sec = float(cfg.get("timeout_sec", 10.0))
+
+    def _build_payload(self, wav_bytes: bytes) -> dict[str, Any]:
+        """构造 qwen3-asr-flash 请求体。
+
+        官方约束：messages 仅允许一条 user 消息且 content 只包含一个 input_audio 项；
+        混入 text/system 项会被服务端以 invalid_parameter_error 拒绝。
+        """
+        b64 = base64.b64encode(wav_bytes).decode("ascii")
+        return {
+            "model": self.model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_audio",
+                            "input_audio": {"data": f"data:audio/wav;base64,{b64}"},
+                        }
+                    ],
+                }
+            ],
+            "max_tokens": 120,
+        }
 
     def transcribe_wav(self, wav_bytes: bytes) -> str:
         """将内存中的 WAV 字节流转写为中文文本。未启用或无 Key 时返回空字符串。"""
         if not self.enabled or not wav_bytes:
             return ""
-        b64 = base64.b64encode(wav_bytes).decode("ascii")
         url = f"{self.base_url}/chat/completions"
-        payload = json.dumps(
-            {
-                "model": self.model,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "input_audio",
-                                "input_audio": {
-                                    "data": f"data:audio/wav;base64,{b64}",
-                                    "format": "wav",
-                                },
-                            },
-                            {"type": "text", "text": "请逐字转写这段中文语音，不要加解释或多余标点。"},
-                        ],
-                    }
-                ],
-                "max_tokens": 120,
-            }
-        ).encode("utf-8")
+        payload = json.dumps(self._build_payload(wav_bytes)).encode("utf-8")
         req = urllib.request.Request(
             url,
             data=payload,

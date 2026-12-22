@@ -9,18 +9,101 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
-import tempfile
+import threading
+import time
+from collections import deque
+from typing import Any
+import urllib.error
 import urllib.request
+import wave
 
 from core.events import PersonaOutput
 
 DASHSCOPE_TTS_URL = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
+RUNTIME_CACHE_KEEP = 60
+
+
+def normalize_wav_bytes(data: bytes) -> bytes:
+    """修正 WAV 头的 RIFF/data 块长度为实际字节数。
+
+    百炼 qwen3-tts-flash 返回的 WAV 使用流式占位长度（如 0x7FFFFFxx，按采样率折算约 12 小时），
+    Windows winsound 会因此解析失败/静音。这里按实际文件内容重写各 chunk 长度。
+    """
+    if len(data) < 44 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return data
+    chunks: list[tuple[bytes, bytes]] = []
+    pos = 12
+    while pos + 8 <= len(data):
+        cid = data[pos : pos + 4]
+        declared = struct.unpack("<I", data[pos + 4 : pos + 8])[0]
+        start = pos + 8
+        remaining = len(data) - start
+        if declared > remaining:
+            # 声明长度超过文件实际剩余字节（占位大数或截断）：按剩余内容截取到文件尾
+            payload = data[start:]
+            pos = len(data)
+        else:
+            payload = data[start : start + declared]
+            pos = start + declared + (declared & 1)
+        chunks.append((cid, payload))
+    if not chunks:
+        return data
+    parts = [b"WAVE"]
+    for cid, payload in chunks:
+        parts.append(cid)
+        parts.append(struct.pack("<I", len(payload)))
+        parts.append(payload)
+        if len(payload) & 1:
+            parts.append(b"\x00")
+    body = b"".join(parts)
+    out = b"RIFF" + struct.pack("<I", len(body)) + body
+    return out if out != data else data
+
+
+def ensure_wav_file_valid(path: Path) -> bool:
+    """就地修正已有 WAV 缓存文件的头部长度，返回是否发生了改写。"""
+    try:
+        data = path.read_bytes()
+        fixed = normalize_wav_bytes(data)
+        if fixed != data:
+            path.write_bytes(fixed)
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def detect_audio_ext(data: bytes, content_type: str = "", url: str = "") -> str:
+    """按音频魔数、Content-Type、URL 后缀推断真实音频格式，避免统一写死 .wav 导致播放失败。"""
+    head = data[:16]
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return ".wav"
+    if head[:3] == b"ID3" or (len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
+        return ".mp3"
+    if head[:4] == b"OggS":
+        return ".ogg"
+    if head[:4] == b"fLaC":
+        return ".flac"
+    ct = content_type.lower()
+    if "mpeg" in ct or "mp3" in ct:
+        return ".mp3"
+    if "wav" in ct:
+        return ".wav"
+    if "ogg" in ct:
+        return ".ogg"
+    path = url.lower().split("?", 1)[0]
+    for ext in (".wav", ".mp3", ".ogg", ".flac"):
+        if path.endswith(ext):
+            return ext
+    return ".wav"
 
 
 class TtsClient:
@@ -46,31 +129,85 @@ class TtsClient:
         self.cache_hits = 0
         self.synth_count = 0
         self._proc: subprocess.Popen[bytes] | None = None
+        # 游戏事件播报（主线程）与语音问答回复（ASR 工作线程）可能同时触发，串行化播放/打断操作
+        self._play_lock = threading.RLock()
+        # 正在播放（含尾音）截止时刻（monotonic）；播放期间麦克风静音，避免自己的声音被识别成玩家提问
+        self._speaking_until = 0.0
+        self._recent_texts: deque[tuple[float, str]] = deque(maxlen=8)
+        # P0 预录变体轮询计数
+        self._cache_turn: dict[str, int] = {}
+
+    def is_speaking(self) -> bool:
+        """是否正在播放（或刚播完的尾音窗口内）。"""
+        return bool(self.play_audio) and time.monotonic() < self._speaking_until
+
+    def recent_texts(self, window_sec: float = 8.0) -> list[str]:
+        """最近 window_sec 秒内播报过的文本（用于回声过滤）。"""
+        now = time.monotonic()
+        return [text for ts, text in list(self._recent_texts) if now - ts <= window_sec]
+
+    @staticmethod
+    def _wav_duration_sec(path: Path) -> float:
+        try:
+            with wave.open(str(path), "rb") as w:
+                rate = w.getframerate() or 16000
+                return w.getnframes() / float(rate)
+        except Exception:
+            return 0.0
 
     def find_cached_audio(self, cache_key: str | None) -> Path | None:
         if not cache_key:
             return None
+        candidates: list[Path] = []
         for ext in (".wav", ".mp3"):
-            candidate = self.cache_dir / f"{cache_key}{ext}"
-            if candidate.exists():
-                return candidate
-        return None
+            base = self.cache_dir / f"{cache_key}{ext}"
+            if base.exists():
+                candidates.append(base)
+            # 同一预警的多条预录变体（xxx_v1.wav / xxx_v2.wav），按轮询播放避免每次都同一句
+            candidates.extend(sorted(self.cache_dir.glob(f"{cache_key}_v*{ext}")))
+        if not candidates:
+            return None
+        idx = self._cache_turn.get(cache_key, 0)
+        self._cache_turn[cache_key] = idx + 1
+        chosen = candidates[idx % len(candidates)]
+        if chosen.suffix.lower() == ".wav":
+            ensure_wav_file_valid(chosen)
+        return chosen
 
     def cancel_current(self) -> None:
         """打断当前正在播放的语音。"""
-        if sys.platform == "win32":
+        with self._play_lock:
+            self._speaking_until = 0.0
+            if sys.platform == "win32":
+                try:
+                    import winsound
+
+                    winsound.PlaySound(None, winsound.SND_PURGE)
+                except Exception:
+                    pass
+            if self._proc is not None and self._proc.poll() is None:
+                self._proc.terminate()
+                self._proc = None
+
+    def _urlopen(self, url_or_req: str | urllib.request.Request, retries: int = 1) -> Any:
+        """对百炼接口偶发 5xx/429/网络抖动做一次短退避重试，避免单次失败直接静音。"""
+        last_exc: Exception | None = None
+        for attempt in range(retries + 1):
             try:
-                import winsound
+                return urllib.request.urlopen(url_or_req, timeout=self.timeout_sec)
+            except urllib.error.HTTPError as exc:
+                if exc.code < 500 and exc.code != 429:
+                    raise
+                last_exc = exc
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                last_exc = exc
+            if attempt < retries:
+                time.sleep(0.5 * (attempt + 1))
+        assert last_exc is not None
+        raise last_exc
 
-                winsound.PlaySound(None, winsound.SND_PURGE)
-            except Exception:
-                pass
-        if self._proc is not None and self._proc.poll() is None:
-            self._proc.terminate()
-            self._proc = None
-
-    def synthesize_to_file(self, text: str, voice_name: str, out_path: Path) -> Path:
-        """调用阿里云百炼 qwen3-tts-flash HTTP API 并将音频下载到 out_path。"""
+    def _request_audio_url(self, text: str, voice_name: str) -> str:
+        """调用阿里云百炼 qwen3-tts-flash HTTP API，返回可下载的音频 URL。"""
         if not self.api_key:
             raise RuntimeError("未配置 DASHSCOPE_API_KEY")
 
@@ -90,20 +227,69 @@ class TtsClient:
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+        resp = self._urlopen(req)
+        with resp:
             data = json.loads(resp.read().decode("utf-8"))
 
         audio_url = str((data.get("output") or {}).get("audio", {}).get("url") or "")
         if not audio_url:
             raise RuntimeError(f"百炼 TTS 未返回音频 URL: {data}")
+        return audio_url
 
+    def synthesize_to_file(self, text: str, voice_name: str, out_path: Path) -> Path:
+        """调用阿里云百炼 qwen3-tts-flash HTTP API 并将音频下载到 out_path。"""
+        audio_url = self._request_audio_url(text, voice_name)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        with urllib.request.urlopen(audio_url, timeout=self.timeout_sec) as audio_resp:
-            out_path.write_bytes(audio_resp.read())
+        with self._urlopen(audio_url) as audio_resp:
+            raw = audio_resp.read()
+        if out_path.suffix.lower() == ".wav":
+            raw = normalize_wav_bytes(raw)
+        out_path.write_bytes(raw)
         return out_path
+
+    def _synth_runtime_audio(self, text: str, voice_name: str) -> Path:
+        """合成并写入运行期缓存目录，按内容哈希去重，自动推断真实后缀并清理旧文件。"""
+        cache_dir = self.cache_dir / "_runtime"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.md5(f"{self.tts_model}|{voice_name}|{text}".encode("utf-8")).hexdigest()[:20]
+        for ext in (".wav", ".mp3", ".ogg", ".flac"):
+            existing = cache_dir / f"{digest}{ext}"
+            if existing.exists():
+                if ext == ".wav":
+                    ensure_wav_file_valid(existing)
+                return existing
+
+        audio_url = self._request_audio_url(text, voice_name)
+        with self._urlopen(audio_url) as audio_resp:
+            data = audio_resp.read()
+            content_type = audio_resp.headers.get("Content-Type", "") if audio_resp.headers else ""
+        ext = detect_audio_ext(data, content_type, audio_url)
+        if ext == ".wav":
+            data = normalize_wav_bytes(data)
+        out_path = cache_dir / f"{digest}{ext}"
+        out_path.write_bytes(data)
+        self._prune_runtime_cache(cache_dir)
+        return out_path
+
+    @staticmethod
+    def _prune_runtime_cache(cache_dir: Path, keep: int = RUNTIME_CACHE_KEEP) -> None:
+        """只清理运行期缓存目录内超出上限的最旧音频文件，避免临时音频无限堆积。"""
+        try:
+            files = sorted(
+                (p for p in cache_dir.iterdir() if p.is_file() and p.suffix in {".wav", ".mp3", ".ogg", ".flac"}),
+                key=lambda p: p.stat().st_mtime,
+            )
+        except OSError:
+            return
+        for stale in files[:-keep] if len(files) > keep else []:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
 
     def speak(self, output: PersonaOutput, voice_name: str = "Dylan") -> str:
         """输出一条语音指令，并返回实际走过的通道标签。"""
+        self._recent_texts.append((time.monotonic(), output.text))
         cached = self.find_cached_audio(output.cache_key)
         if cached is not None:
             self.cache_hits += 1
@@ -135,31 +321,42 @@ class TtsClient:
             print("[TTS:WARN] 未配置 DASHSCOPE_API_KEY，仅打印文本。")
             return
 
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-            tmp_path = Path(tmp.name)
-
         try:
-            self.synthesize_to_file(output.text, voice_name, tmp_path)
-            self._play_file(tmp_path)
+            audio_path = self._synth_runtime_audio(output.text, voice_name)
+            self._play_file(audio_path)
         except Exception as exc:
             print(f"[TTS:WARN] qwen3-tts-flash 调用失败: {exc}")
 
     def _play_file(self, audio_path: Path) -> None:
-        self.cancel_current()
-        # Windows 优先使用标准库 winsound（零外部依赖、支持毫秒级打断 .wav）
-        if sys.platform == "win32" and audio_path.suffix.lower() == ".wav":
-            try:
-                import winsound
+        with self._play_lock:
+            self.cancel_current()
+            duration = 3.0
+            if audio_path.suffix.lower() == ".wav":
+                ensure_wav_file_valid(audio_path)
+                duration = self._wav_duration_sec(audio_path) or 3.0
+            started = False
+            # Windows 优先使用标准库 winsound（零外部依赖、支持毫秒级打断 .wav）
+            if sys.platform == "win32" and audio_path.suffix.lower() == ".wav":
+                try:
+                    import winsound
 
-                winsound.PlaySound(str(audio_path), winsound.SND_FILENAME | winsound.SND_ASYNC)
-                return
-            except Exception as exc:
-                print(f"[TTS:WARN] winsound 播放失败，尝试回退播放器: {exc}")
-        if sys.platform == "darwin" and shutil.which("afplay"):
-            self._proc = subprocess.Popen(["afplay", str(audio_path)])
-        elif shutil.which("ffplay"):
-            self._proc = subprocess.Popen(
-                ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(audio_path)]
-            )
-        else:
-            print(f"[TTS:WARN] 未找到本地音频播放器（winsound/ffplay），跳过播放: {audio_path}")
+                    winsound.PlaySound(str(audio_path), winsound.SND_FILENAME | winsound.SND_ASYNC)
+                    started = True
+                except Exception as exc:
+                    print(f"[TTS:WARN] winsound 播放失败，尝试回退播放器: {exc}")
+            if not started:
+                if shutil.which("ffplay"):
+                    self._proc = subprocess.Popen(
+                        ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(audio_path)]
+                    )
+                    started = True
+                elif sys.platform == "darwin" and shutil.which("afplay"):
+                    self._proc = subprocess.Popen(["afplay", str(audio_path)])
+                    started = True
+                else:
+                    print(
+                        f"[TTS:WARN] 未找到可播放 {audio_path.suffix} 的本地播放器（winsound 仅支持 wav，非 wav 需安装 ffplay），跳过播放: {audio_path}"
+                    )
+            if started:
+                # 播放期间 + 尾音窗口：麦克风丢弃输入，避免自己的播报被录进去当成玩家说话
+                self._speaking_until = time.monotonic() + max(0.4, duration) + 0.35

@@ -7,6 +7,9 @@ vision:
   fast_fps: 2.5        # 快通道：小地图、血量、灰屏状态
   slow_interval_sec: 2.5  # 慢通道：时钟、KDA、经济 OCR
   roi_profile: "default"
+  capture_mode: "window"   # window=只抓游戏窗口客户区（推荐，窗口化也可用）；monitor=抓整块显示器
+  window_title: "梦三国2"   # 按窗口标题模糊匹配
+  monitor_index: 1         # capture_mode=monitor 时使用
 
 # 战术预警阈值（宁可保守少说，绝不乱报警）
 # 注：娱乐模式 BOSS 刷新时间请在 adapters/m3guo/boss_schedule.json 按当前版本调整
@@ -14,15 +17,17 @@ rules:
   mode: entertainment
   gank_missing_sec: 8.0
   gank_cooldown_sec: 18.0
+  danger_zone_radius: 0.25   # 敌方红圈距玩家视野框中心小于该归一化距离即报"贴近"
+  enemy_respawn_sec: 25.0    # 团队击杀后近似认为该敌人阵亡的时长（秒）
   boss_warn_before_sec: 30
   tower_min_enemy_dead: 2
   farm_cooldown_sec: 60.0
   lane_tip_cooldown_sec: 90.0
 
 # 云端快 LLM（纯标准库 HTTP 直连阿里云百炼 OpenAI 兼容接口，零 SDK 依赖）
-# 也可直接设置环境变量 DASHSCOPE_API_KEY；留空时自动使用本地人设模板兜底
+# 推荐把 API Key 放到环境变量 DASHSCOPE_API_KEY，不要提交进仓库；留空/无 Key 时自动使用本地人设模板兜底
 llm:
-  enabled: false
+  enabled: true
   base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
   api_key: ""
   model: "qwen-flash"
@@ -31,24 +36,33 @@ llm:
 # 语音合成配置（纯标准库 HTTP 直连 qwen3-tts-flash，零 SDK 依赖）
 # backend: console（纯文字）| dashscope_http（阿里云百炼 qwen3-tts-flash）
 tts:
-  backend: "console"
+  backend: "dashscope_http"
   cache_dir: "voice/emergency_cache"
-  play_audio: false
+  play_audio: true
   api_key: ""                 # 留空时自动读取 llm.api_key 或环境变量 DASHSCOPE_API_KEY
   model: "qwen3-tts-flash"
 
-# Windows 麦克风免提语音识别配置（纯标准库 HTTP 直连百炼 ASR）
+# Windows 麦克风免提语音识别配置（纯标准库 HTTP 直连百炼 Qwen3-ASR-Flash）
 asr:
-  enabled: false
+  enabled: true
   base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
-  api_key: ""                 # 留空时自动共用 llm.api_key
-  model: "qwen-audio-3.0-asr-flash"
+  api_key: ""                 # 留空时自动共用 llm.api_key 或环境变量 DASHSCOPE_API_KEY
+  model: "qwen3-asr-flash"
   vad_threshold: 0.025
   min_speech_ms: 250          # 小于 250ms 的短噪音/键盘声自动丢弃
+  trigger_mode: "ptt"         # vad=免提自动识别（已加人声门控）| ptt=按住说话（推荐：外放游戏音乐/台词也不会误触发）
+  ptt_key: "F8"               # ptt 模式的按住说话键：F1~F12 / RCONTROL / RSHIFT / RALT / MOUSE4 / MOUSE5 / CAPSLOCK
 
-# Open-LLM-VTuber Live2D 桌宠 WebSocket 桥接
+# Open-LLM-VTuber Live2D 桌宠 WebSocket 桥接（需先在本机启动桌宠服务再启用）
 # protocol_mode: open_llm_vtuber（官方 /client-ws 协议）| generic（扩展事件协议）
 ui_bridge:
   enabled: false
   ws_url: "ws://127.0.0.1:12393/client-ws"
   protocol_mode: "open_llm_vtuber"
+  reconnect_interval_sec: 10.0  # 连接失败后的重试节流间隔，避免每条播报都阻塞等待
+  local_pet: true  # 内置桌面宠物窗口（无需安装 Open-LLM-VTuber 即可看到角色与语音气泡）
+
+# SQLite 持久化路径（相对项目根目录；运行期数据目录）
+storage:
+  memory_db: "data/memory.db"
+  kb_db: "data/kb.db"

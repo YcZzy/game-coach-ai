@@ -14,14 +14,15 @@
   - 轻量配置加载器 (`config.py` + `yaml_loader.py`，无 PyYAML 时也可零依赖运行)
 - **《梦三国 2》适配器 (`adapters/m3guo/`)**
   - 分辨率自适应 ROI 配置 (`roi_profiles.json`) 与双速抓屏框架 (`capture.py`)
-  - 小地图敌方头像追踪与防 Gank 消失计时器 (`minimap_tracker.py`)
+  - 小地图敌方头像追踪与防 Gank 消失计时器 (`minimap_tracker.py`, `minimap_enemy.py`)：红色圆环卷积匹配识别敌方英雄、白色视野框定位玩家，残差图拆分重叠红环，输出贴近告警 / 消失计时 / 阵亡估计
+  - 英雄头像模板匹配 (`hero_matcher.py` + `hero_icons/`)：135 张官网英雄头像，按头像识别敌方英雄名（播报"对面赵统"而非"对面1号"），遮挡或低分时自动回退
   - 轻量 OCR 解析封装 (`ocr_reader.py`：时钟 `MM:SS`、KDA、金钱)
   - 外置可配置娱乐模式 BOSS 时间轴 (`boss_schedule.json`：默认第一波 BOSS `12:30`、炎魔 `17:30`)
   - 确定性战术规则引擎 (`rules.py`：防抓 / 残血 / BOSS / 炎魔 / 推塔 / 刷钱 / 对线抢 2 / 游走黄金期 / 击杀死亡)
 - **大脑、人设与记忆层 (`brain/`)**
   - 内置 3 套人设 (`personas/`：`bro` 开黑老哥 `Dylan` / `coach` 冷静教练 `Ethan` / `companion` 元气陪玩 `Cherry`)
   - 纯标准库 HTTP 直连快 LLM 客户端 (`llm_client.py`，阿里云百炼 `qwen-flash`，支持事件润色与自由问答；无 API Key 自动模板 + 本地攻略库兜底)
-  - SQLite 攻略知识库 (`rag_sqlite.py`，预置娱乐模式 9 类通用攻略 + 18 名高频热门英雄要点 `heroes_knowledge.json`，支持自然语言打分检索 `search_query`)
+  - SQLite 攻略知识库 (`rag_sqlite.py`，预置娱乐模式 9 类通用攻略 + 18 名高频热门英雄要点 `heroes_knowledge.json`，并自动同步官方 AI 资料库 145 名英雄资料与热度榜，支持自然语言打分检索 `search_query`)
   - SQLite 长期记忆 (`memory_store.py`) 与赛后复盘生成器 (`match_summary.py`)
 - **语音链路层 (`voice/`)**
   - 纯标准库 HTTP 直连 `qwen3-tts-flash` (`tts_client.py`：P0 本地预录语音缓存优先、支持 `console` / `dashscope_http` / 音频打断终止)
@@ -32,8 +33,23 @@
   - 可视化拖拽框选 ROI 标定工具 (`roi_calibrator.py`)
   - 离线录屏回放测试器 (`replay_tester.py`)
   - P0 紧急预警预录语音批量生成工具 (`build_emergency_cache.py`)
+  - 官网全量英雄头像下载工具 (`fetch_hero_icons.py`，生成 `hero_icons/` 模板库与 `hero_icons.json`)
+  - **官方 AI 智能资料库接入**（`https://game.m3guo.com/` 梦三百科·AI智能资料库公开数据）：
+    - `tools/fetch_m3_ai_kb.py` 批量抓取 145 英雄定位/技能/加点、各分路官方推荐出装、每日热度榜、DT26 装备价格 → `adapters/m3guo/ai_kb/m3_ai_kb.json`（约 1.6MB，离线可用）
+    - `adapters/m3guo/ai_kb.py` 数据查询层：按英雄定位/伤害类型选分路推荐套装、版本热度、我方缺位与敌方阵容打分选人（只从亮着头像的可选池里挑）
+    - 出装建议 (`item_advisor.py`) 改为**官方推荐套装优先**：金币够直接出最贵完整装、临近更贵装差 ≤1200 攒钱、金币少出过渡小件；敌方法系/物理/肉盾多或顺逆风时把对应的克制装提前
+    - 同步 145 英雄资料（定位/加点/技能/推荐出装）+ 热度榜进 `data/kb.db`，供 F8 语音问答检索
 
 ## 快速开始（零第三方依赖即可体验）
+
+### 0. 启用云端能力
+
+```bash
+cp config.example.yaml config.yaml
+export DASHSCOPE_API_KEY="sk-xxx"   # 或直接填入 config.yaml 的 llm.api_key
+```
+
+`config.yaml` 已默认开启 `qwen-flash` LLM、`qwen3-tts-flash` 语音合成与 `qwen3-asr-flash` 语音识别；未设置 Key 时会自动降级为本地模板 / 纯文字输出。长期记忆与攻略库默认持久化到 `data/memory.db`、`data/kb.db`（`demo` 模式使用内存库，不污染真实战绩）。
 
 ### 1. 运行全链路模拟 Demo
 
@@ -110,6 +126,7 @@ game-coach-ai/
 
 ## 路线图
 
-- **已完成**：零素材依赖的核心调度、娱乐模式固定规则与 BOSS 时间轴配置、SQLite 攻略库与长期记忆、3 套人设、自由问答、赛后复盘、P0 语音缓存工具、Live2D 桌宠桥接协议。
-- **待截图/录屏素材**：ROI 实机标定、OCR 准确率调优、小地图敌方头像模板匹配（必要时微调轻量 YOLO）。
-- **待联调**：接入真实 `Open-LLM-VTuber` WebSocket 服务、`Silero VAD + SenseVoice` 免提打断、云端拟人 TTS 与快 LLM API。
+- **已完成**：零素材依赖的核心调度、娱乐模式固定规则与 BOSS 时间轴配置、SQLite 攻略库与长期记忆、3 套人设、自由问答、赛后复盘、P0 语音缓存工具、Live2D 桌宠桥接协议、小地图敌方红圈检测（含重叠双环拆分）与英雄名识别。
+- **已实机标定**：`roi_profiles.json` 内置 `firstperson_2560x1440` 第一视角配置（时钟 / KDA / 金币 / 血条 / 英雄名 / 团队击杀 / 小地图）；
+- **已知限制**：官网共 144 位英雄、模板库实收 135 张头像（张鲁、邢道荣等 9 位官网缺图，会回退为"对面N号"）；重叠站位时被压在下面的英雄头像被遮挡，仍以"对面N号"播报；敌方阵亡按"团队击杀 + 最近消失轨迹"近似估计，复活时间取 25 秒可配置。
+- **待联调**：接入真实 `Open-LLM-VTuber` WebSocket 服务（未启动时桥接自动跳过并按 10 秒节流重连）。

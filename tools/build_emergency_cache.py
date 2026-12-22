@@ -22,11 +22,23 @@ from brain.persona_manager import PersonaManager
 from core.config import load_config
 from voice.tts_client import TtsClient
 
-P0_FIXED_LINES: dict[str, dict[str, str]] = {
+P0_FIXED_LINES: dict[str, dict[str, str | list[str]]] = {
     "bro": {
-        "gank_warning": "别压了兄弟！对面有人不见了，小心来抓你！",
-        "gank_danger_near": "兄弟快退！旁边冒人了，别贪兵！",
-        "low_hp_retreat": "残血了哥们，赶紧撤出来！",
+        "gank_warning": [
+            "别压了兄弟！对面有人不见了，小心来抓你！",
+            "对面人没了，注意点，别被抓！",
+            "有人消失了，压线收一收！",
+        ],
+        "gank_danger_near": [
+            "兄弟快退！旁边冒人了，别贪兵！",
+            "有人摸过来了，快拉开！",
+            "小心身边有人，先退一步！",
+        ],
+        "low_hp_retreat": [
+            "残血了哥们，赶紧撤出来！",
+            "血不多了兄弟，别贪了快回城！",
+            "再不走要交代了，赶紧退！",
+        ],
     },
     "coach": {
         "gank_warning": "敌方消失超时，压线过深，立刻后撤防抓。",
@@ -59,11 +71,15 @@ def generate_cache(cache_dir: Path, persona_filter: str | None = None) -> int:
         pm.switch(pid)
         voice_name = pm.current.voice
         lines = P0_FIXED_LINES.get(pid, {})
-        for event_name, text in lines.items():
-            out_path = cache_dir / f"{pid}_{event_name}.wav"
-            tts.synthesize_to_file(text, voice_name, out_path)
-            print(f"[OK] {out_path.name} ({voice_name}) -> {text}")
-            count += 1
+        for event_name, spec in lines.items():
+            variants = [spec] if isinstance(spec, str) else list(spec)
+            for i, text in enumerate(variants):
+                # 第 1 条保持原名（兼容旧缓存），其余作为轮询变体 xxx_v1.wav / xxx_v2.wav
+                suffix = "" if i == 0 else f"_v{i}"
+                out_path = cache_dir / f"{pid}_{event_name}{suffix}.wav"
+                tts.synthesize_to_file(text, voice_name, out_path)
+                print(f"[OK] {out_path.name} ({voice_name}) -> {text}")
+                count += 1
     return count
 
 

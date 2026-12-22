@@ -23,6 +23,8 @@ import json
 import os
 import socket
 import struct
+import threading
+import time
 from typing import Any
 from urllib.parse import urlparse
 
@@ -79,6 +81,17 @@ class _MinimalWsClient:
         masked = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
         self._sock.sendall(bytes(header) + masked)
 
+    def recv(self, timeout: float = 0.5) -> bytes:
+        """后台读线程消费服务端推送（音频/表情帧），防止接收缓冲堆积导致服务端阻塞。"""
+        self._sock.settimeout(timeout)
+        try:
+            data = self._sock.recv(4096)
+        except socket.timeout as exc:
+            raise TimeoutError("ws recv timeout") from exc
+        if not data:
+            raise ConnectionError("WebSocket 连接已关闭")
+        return data
+
     def close(self) -> None:
         try:
             self._sock.close()
@@ -104,40 +117,89 @@ class VtuberBridgeClient:
         enabled: bool = False,
         ws_url: str = "ws://127.0.0.1:12393/client-ws",
         protocol_mode: str = "open_llm_vtuber",
+        reconnect_interval_sec: float = 10.0,
     ) -> None:
         self.enabled = enabled
         self.ws_url = ws_url
         self.protocol_mode = protocol_mode if protocol_mode in {"open_llm_vtuber", "generic"} else "open_llm_vtuber"
+        self.reconnect_interval_sec = max(0.0, float(reconnect_interval_sec))
         self.window_mode = "desktop_companion"
         self.connected = False
         self.history: list[BridgeMessage] = []
         self._ws: Any = None
+        self._next_connect_ts = 0.0
+        self._reader_stop = threading.Event()
+        self._reader: threading.Thread | None = None
+        # 内置桌宠/其它本地订阅者：不依赖外部 WebSocket 服务，桥接消息照常送达
+        self._listeners: list[Any] = []
+
+    def add_listener(self, callback: Any) -> None:
+        """注册本地消息监听器：callback(msg_type: str, payload: dict) -> None。"""
+        if callback not in self._listeners:
+            self._listeners.append(callback)
 
     def connect(self) -> bool:
-        """连接 WebSocket 服务（优先 websockets 库，其次内置纯标准库 ws:// 客户端）。"""
+        """连接 WebSocket 服务（优先 websockets 库，其次内置纯标准库 ws:// 客户端）。
+
+        连接失败后按 reconnect_interval_sec 节流重试，避免桌宠服务未启动时每条消息都阻塞 3 秒。
+        """
         if not self.enabled:
+            return False
+        now = time.monotonic()
+        if now < self._next_connect_ts:
             return False
         try:
             from websockets.sync.client import connect as ws_connect
 
-            self._ws = ws_connect(self.ws_url, open_timeout=3)
+            self._ws = ws_connect(self.ws_url, open_timeout=1.5)
             self.connected = True
+            self._next_connect_ts = 0.0
+            self._start_reader()
             return True
         except ImportError:
             pass
         except Exception:
             self._ws = None
             self.connected = False
+            self._next_connect_ts = now + self.reconnect_interval_sec
             return False
 
         try:
-            self._ws = _MinimalWsClient(self.ws_url, timeout=3.0)
+            self._ws = _MinimalWsClient(self.ws_url, timeout=1.5)
             self.connected = True
+            self._next_connect_ts = 0.0
+            self._start_reader()
             return True
         except Exception:
             self._ws = None
             self.connected = False
+            self._next_connect_ts = now + self.reconnect_interval_sec
             return False
+
+    def _start_reader(self) -> None:
+        old = self._reader
+        if old is not None and old.is_alive():
+            self._reader_stop.set()
+            old.join(timeout=1.0)
+        self._reader_stop = threading.Event()
+        stop_event = self._reader_stop
+        ws = self._ws
+        self._reader = threading.Thread(
+            target=self._reader_loop, args=(ws, stop_event), name="vtuber-ws-reader", daemon=True
+        )
+        self._reader.start()
+
+    def _reader_loop(self, ws: Any, stop_event: threading.Event) -> None:
+        """持续消费服务端下行帧并丢弃，避免 TCP 接收缓冲填满后阻塞服务端。"""
+        while not stop_event.is_set() and ws is not None:
+            try:
+                ws.recv(timeout=0.5)
+            except TimeoutError:
+                continue
+            except Exception:
+                break
+        if ws is self._ws and not stop_event.is_set():
+            self.connected = False
 
     def ensure_connected(self) -> bool:
         if self.connected and self._ws is not None:
@@ -145,12 +207,16 @@ class VtuberBridgeClient:
         return self.connect()
 
     def disconnect(self) -> None:
+        self._reader_stop.set()
         if self._ws is not None:
             try:
                 self._ws.close()
             except Exception:
                 pass
             self._ws = None
+        if self._reader is not None and self._reader.is_alive():
+            self._reader.join(timeout=1.0)
+        self._reader = None
         self.connected = False
 
     def _build_wire_message(self, msg_type: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -166,6 +232,12 @@ class VtuberBridgeClient:
         wire = self._build_wire_message(msg_type, payload)
         msg = BridgeMessage(type=msg_type, payload=payload, wire=wire)
         self.history.append(msg)
+
+        for listener in list(self._listeners):
+            try:
+                listener(msg_type, payload)
+            except Exception:
+                pass
 
         if self.enabled and self.ensure_connected() and self._ws is not None:
             try:

@@ -16,6 +16,7 @@ import argparse
 import base64
 import json
 import mimetypes
+import os
 from pathlib import Path
 import re
 import sys
@@ -136,6 +137,12 @@ def call_vlm_calibrate(
     return parse_vlm_calibration_json(content)
 
 
+def resolve_api_key(cfg: Any, env: dict[str, str] | None = None) -> str:
+    """优先使用配置里的 llm.api_key，留空时回退到 DASHSCOPE_API_KEY 环境变量。"""
+    env_map = os.environ if env is None else env
+    return str(cfg.llm.get("api_key") or env_map.get("DASHSCOPE_API_KEY") or "").strip()
+
+
 def auto_calibrate_image(
     image_path: str | Path,
     resolution: str = "1920x1080",
@@ -144,8 +151,10 @@ def auto_calibrate_image(
     model: str = "qwen3-vl-plus",
 ) -> tuple[str, str, dict[str, dict[str, float]]]:
     cfg = load_config()
-    api_key = str(cfg.llm.get("api_key") or "")
+    api_key = resolve_api_key(cfg)
     base_url = str(cfg.llm.get("base_url") or "https://dashscope.aliyuncs.com/compatible-mode/v1")
+    if not base_url:
+        base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     img_path = Path(image_path)
     if not img_path.exists():
         raise FileNotFoundError(f"找不到截图文件: {img_path}")

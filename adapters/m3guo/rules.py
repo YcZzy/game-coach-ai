@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from adapters.m3guo.item_advisor import ItemAdvisor
 from core.events import EventPriority, GameEvent, GamePhase, GameStateSnapshot
 
 DEFAULT_BOSS_SCHEDULE_PATH = Path(__file__).with_name("boss_schedule.json")
@@ -71,14 +72,23 @@ class M3GuoRuleEngine:
         self._prev_kills = 0
         self._prev_deaths = 0
         self._prev_gold = 0
+        self._kda_primed = False
+        # 同一次"从视野消失"只报一次防 Gank 预警，敌人重新出现/被击杀后才重置
+        self._gank_warned: set[str] = set()
+        # 出装建议：按金/局势/对面阵容给出“直接出完整装 或 先出过渡装”
+        self.item_advisor = ItemAdvisor()
+        self._last_item_key: tuple | None = None
 
     def reset(self) -> None:
         self._boss_warned.clear()
+        self._gank_warned.clear()
         self._lane_tip_sent = False
         self._roam_tip_sent = False
         self._prev_kills = 0
         self._prev_deaths = 0
         self._prev_gold = 0
+        self._kda_primed = False
+        self._last_item_key = None
 
     def evaluate(self, snap: GameStateSnapshot) -> list[GameEvent]:
         if snap.phase != GamePhase.IN_GAME:
@@ -86,6 +96,17 @@ class M3GuoRuleEngine:
 
         events: list[GameEvent] = []
         now = snap.timestamp
+
+        # 清理已失效的防 Gank 预警记录：敌人重新出现（失踪计时归零/变得小于阈值）或被击杀后才允许再次预警
+        if snap.missing_enemies:
+            self._gank_warned = {
+                name
+                for name in self._gank_warned
+                if name in snap.missing_enemies
+                and float(snap.missing_enemies[name]) >= self.gank_missing_sec
+            }
+        else:
+            self._gank_warned.clear()
 
         # 1. P0：防 Gank 预警（敌方贴近危险区 或 压线过深且敌方消失超时）
         if snap.is_alive and snap.danger_enemies_near:
@@ -101,8 +122,15 @@ class M3GuoRuleEngine:
                 )
             )
         elif snap.is_alive and snap.is_overextended and snap.missing_enemies:
-            worst_enemy, missing_sec = max(snap.missing_enemies.items(), key=lambda kv: kv[1])
-            if missing_sec >= self.gank_missing_sec:
+            pending = {
+                name: float(sec)
+                for name, sec in snap.missing_enemies.items()
+                if float(sec) >= self.gank_missing_sec and name not in self._gank_warned
+            }
+            if pending:
+                worst_enemy, missing_sec = max(pending.items(), key=lambda kv: kv[1])
+                # 同一时刻已超时的其余敌人一并标记，避免下一帧再排队一条 P0 造成连播
+                self._gank_warned.update(pending.keys())
                 events.append(
                     GameEvent(
                         game=snap.game,
@@ -199,25 +227,56 @@ class M3GuoRuleEngine:
                 )
             )
 
-        # 7. P2：刷钱节奏提醒（经济跨过关键装阈值）
-        if snap.is_alive and snap.gold > 0:
+        # 7. P2：出装与刷钱节奏提醒（经济跨过关键装阈值 / 推荐出装变化且买得起）
+        # 首次读到 KDA/经济（例如中途启动）只记录基线，不把已有战绩当成新事件播报
+        if self._kda_primed and snap.is_alive and snap.gold > 0:
+            advice = self.item_advisor.advise(
+                gold=snap.gold,
+                hero=snap.player_hero,
+                enemy_heroes=list(snap.enemy_heroes),
+                kills=snap.kills,
+                deaths=snap.deaths,
+                assists=snap.assists,
+                match_time_sec=snap.match_time_sec,
+            )
+            advice_data = advice.event_data()
+            farm_fired = False
             for threshold in self.item_gold_thresholds:
                 if self._prev_gold < threshold <= snap.gold:
+                    farm_fired = True
+                    self._last_item_key = advice.key()
                     events.append(
                         GameEvent(
                             game=snap.game,
                             event="farm_item_ready",
                             priority=EventPriority.P2_ADVICE,
-                            data={"gold": snap.gold, "threshold": threshold},
+                            data={"gold": snap.gold, "threshold": threshold, **advice_data},
                             cooldown_sec=self.farm_cooldown_sec,
                             timestamp=now,
                             dedupe_key=f"{snap.game}:farm_item_ready:{threshold}",
                         )
                     )
                     break
+            # 推荐变化（买得起了 / 对面冒出新的英雄导致目标装备切换 / 局势翻转）时给一次具体出装建议；
+            # 金币减少（刚买完装备）时不重复播报，等下次攒起钱再说。
+            if not farm_fired:
+                key = advice.key()
+                if key != self._last_item_key and snap.gold >= self._prev_gold:
+                    self._last_item_key = key
+                    events.append(
+                        GameEvent(
+                            game=snap.game,
+                            event="item_advice",
+                            priority=EventPriority.P2_ADVICE,
+                            data=advice_data,
+                            cooldown_sec=45.0,
+                            timestamp=now,
+                            dedupe_key=f"{snap.game}:item_advice:{advice.buy_item}",
+                        )
+                    )
 
         # 8. P3：情绪反馈（击杀 / 死亡）
-        if snap.kills > self._prev_kills:
+        if self._kda_primed and snap.kills > self._prev_kills:
             events.append(
                 GameEvent(
                     game=snap.game,
@@ -228,7 +287,7 @@ class M3GuoRuleEngine:
                     timestamp=now,
                 )
             )
-        if snap.deaths > self._prev_deaths:
+        if self._kda_primed and snap.deaths > self._prev_deaths:
             events.append(
                 GameEvent(
                     game=snap.game,
@@ -243,4 +302,5 @@ class M3GuoRuleEngine:
         self._prev_kills = snap.kills
         self._prev_deaths = snap.deaths
         self._prev_gold = snap.gold
+        self._kda_primed = True
         return events

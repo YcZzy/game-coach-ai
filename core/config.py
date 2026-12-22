@@ -13,7 +13,7 @@ from core.yaml_loader import load_yaml_file
 class AppConfig:
     game: str = "m3guo"
     persona: str = "bro"
-    vision: dict[str, Any] = field(default_factory=lambda: {"fast_fps": 2.5, "slow_interval_sec": 2.5, "roi_profile": "default"})
+    vision: dict[str, Any] = field(default_factory=lambda: {"fast_fps": 2.5, "slow_interval_sec": 2.5, "roi_profile": "default", "capture_mode": "window", "window_title": "梦三国2", "monitor_index": 1})
     rules: dict[str, Any] = field(
         default_factory=lambda: {
             "gank_missing_sec": 8.0,
@@ -26,8 +26,9 @@ class AppConfig:
     )
     llm: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "base_url": "", "api_key": "", "model": "qwen-flash", "timeout_sec": 8.0})
     tts: dict[str, Any] = field(default_factory=lambda: {"backend": "console", "cache_dir": "voice/emergency_cache", "play_audio": False, "model": "qwen3-tts-flash"})
-    asr: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "base_url": "", "api_key": "", "model": "qwen-audio-3.0-asr-flash", "vad_threshold": 0.025, "min_speech_ms": 250})
-    ui_bridge: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "ws_url": "ws://127.0.0.1:12393/client-ws", "protocol_mode": "open_llm_vtuber"})
+    asr: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "base_url": "", "api_key": "", "model": "qwen3-asr-flash", "vad_threshold": 0.025, "min_speech_ms": 250, "trigger_mode": "vad", "ptt_key": "F8"})
+    ui_bridge: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "ws_url": "ws://127.0.0.1:12393/client-ws", "protocol_mode": "open_llm_vtuber", "reconnect_interval_sec": 10.0, "local_pet": True})
+    storage: dict[str, Any] = field(default_factory=lambda: {"memory_db": "data/memory.db", "kb_db": "data/kb.db"})
 
 
 def load_config(path: str | Path | None = None) -> AppConfig:
@@ -53,4 +54,5 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         tts={**defaults.tts, **(raw.get("tts") or {})},
         asr={**defaults.asr, **(raw.get("asr") or {})},
         ui_bridge={**defaults.ui_bridge, **(raw.get("ui_bridge") or {})},
+        storage={**defaults.storage, **(raw.get("storage") or {})},
     )

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sqlite3
+import threading
 
 HEROES_KNOWLEDGE_PATH = Path(__file__).resolve().parent.parent / "adapters" / "m3guo" / "heroes_knowledge.json"
 
@@ -33,9 +34,60 @@ class StrategyKnowledgeBase:
         self._db_path = str(db_path)
         if self._db_path != ":memory:":
             Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self._db_path)
+        # 语音识别回调在后台线程里检索攻略，SQLite 连接需允许跨线程并用锁串行化访问
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._init_schema()
         self._seed_defaults()
+        self._sync_ai_kb()
+
+    def _sync_ai_kb(self) -> None:
+        """把梦三百科·AI 智能资料库的 145 英雄资料与版本热度同步进知识库（供 F8 语音问答检索）。"""
+        try:
+            from adapters.m3guo import ai_kb
+
+            kb = ai_kb.load_ai_kb()
+            heroes = kb.get("heroes") or {}
+            if not heroes:
+                return
+            rows: list[tuple[str, str, str, str]] = []
+            for name in heroes:
+                brief = ai_kb.hero_brief(name, with_build=True, with_skills=True)
+                if not brief:
+                    continue
+                pos = " ".join(ai_kb.hero_positions(name))
+                rows.append(
+                    (
+                        "m3guo",
+                        f"英雄资料:{name}",
+                        f"{name} {pos} 出装 装备 加点 技能 打法 怎么玩 攻略",
+                        brief,
+                    )
+                )
+            hot = ai_kb.hot_list()[:12]
+            if hot:
+                hot_txt = "、".join(f"{r.get('name')}({r.get('hot')})" for r in hot if r.get("name"))
+                rows.append(
+                    (
+                        "m3guo",
+                        "版本热度",
+                        "热度 热门 强势 版本 T0 T1 上榜 英雄",
+                        f"官方AI资料库每日热度榜（{kb.get('hot_date') or ''}）前{len(hot)}：{hot_txt}",
+                    )
+                )
+            with self._lock:
+                self._conn.execute(
+                    "DELETE FROM strategy_tips WHERE game = 'm3guo' AND "
+                    "(category LIKE '英雄资料:%' OR category = '版本热度')"
+                )
+                self._conn.executemany(
+                    "INSERT INTO strategy_tips (game, category, keywords, content) VALUES (?, ?, ?, ?)",
+                    rows,
+                )
+                self._conn.commit()
+        except Exception:
+            # 资料库缺失/损坏时不影响知识库其他检索
+            pass
 
     def _init_schema(self) -> None:
         self._conn.execute(
@@ -73,25 +125,28 @@ class StrategyKnowledgeBase:
 
     def search(self, game: str, keyword: str, limit: int = 2) -> list[str]:
         pattern = f"%{keyword}%"
-        cur = self._conn.execute(
-            """
-            SELECT content FROM strategy_tips
-            WHERE game = ? AND (keywords LIKE ? OR category LIKE ? OR content LIKE ?)
-            LIMIT ?
-            """,
-            (game, pattern, pattern, pattern, limit),
-        )
-        return [row[0] for row in cur.fetchall()]
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                SELECT content FROM strategy_tips
+                WHERE game = ? AND (keywords LIKE ? OR category LIKE ? OR content LIKE ?)
+                LIMIT ?
+                """,
+                (game, pattern, pattern, pattern, limit),
+            )
+            return [row[0] for row in cur.fetchall()]
 
     def search_query(self, game: str, question: str, limit: int = 2) -> list[str]:
         """面向自然语言提问的轻量关键词打分检索。"""
-        cur = self._conn.execute(
-            "SELECT category, keywords, content FROM strategy_tips WHERE game = ?",
-            (game,),
-        )
+        with self._lock:
+            cur = self._conn.execute(
+                "SELECT category, keywords, content FROM strategy_tips WHERE game = ?",
+                (game,),
+            )
+            rows = cur.fetchall()
         q_low = question.lower()
         scored: list[tuple[int, str]] = []
-        for category, keywords, content in cur.fetchall():
+        for category, keywords, content in rows:
             score = 0
             if category.lower() in q_low:
                 score += 3
@@ -104,4 +159,5 @@ class StrategyKnowledgeBase:
         return [content for _, content in scored[:limit]]
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()

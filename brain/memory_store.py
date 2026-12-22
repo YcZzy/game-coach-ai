@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
+import threading
 import time
 
 
@@ -31,7 +32,9 @@ class MemoryStore:
         self._db_path = str(db_path)
         if self._db_path != ":memory:":
             Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self._db_path)
+        # 语音回调线程也会读取玩家画像，连接允许跨线程并用锁串行化
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -54,36 +57,39 @@ class MemoryStore:
 
     def save_match(self, record: MatchRecord) -> None:
         ts = record.created_at or time.time()
-        self._conn.execute(
-            """
-            INSERT INTO match_history
-                (hero, kills, deaths, assists, result, gank_warnings, summary, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                record.hero,
-                record.kills,
-                record.deaths,
-                record.assists,
-                record.result,
-                record.gank_warnings,
-                record.summary,
-                ts,
-            ),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO match_history
+                    (hero, kills, deaths, assists, result, gank_warnings, summary, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.hero,
+                    record.kills,
+                    record.deaths,
+                    record.assists,
+                    record.result,
+                    record.gank_warnings,
+                    record.summary,
+                    ts,
+                ),
+            )
+            self._conn.commit()
 
     def recent_matches(self, limit: int = 5) -> list[MatchRecord]:
-        cur = self._conn.execute(
-            """
-            SELECT hero, kills, deaths, assists, result, gank_warnings, summary, created_at
-            FROM match_history
-            ORDER BY id DESC
-            LIMIT ?
-            """,
-            (limit,),
-        )
-        return [MatchRecord(*row) for row in cur.fetchall()]
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                SELECT hero, kills, deaths, assists, result, gank_warnings, summary, created_at
+                FROM match_history
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            )
+            rows = cur.fetchall()
+        return [MatchRecord(*row) for row in rows]
 
     def build_player_context(self) -> str:
         """生成简洁的玩家画像上下文，供 LLM 对话/复盘参考。"""
@@ -98,4 +104,5 @@ class MemoryStore:
         return f"近 {len(recent)} 局战绩 {wins} 胜 {losses} 负，常用英雄 {fav_hero}，平均每局防抓预警 {avg_gank} 次。"
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
