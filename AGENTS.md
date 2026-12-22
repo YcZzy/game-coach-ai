@@ -14,8 +14,8 @@
 
 ## 零重依赖底线
 
-- 核心链路（`core/`、`adapters/m3guo/minimap_tracker.py`、`adapters/m3guo/rules.py`、`brain/`、`ui_bridge/`、`tests/`）应保持 **仅依赖 Python 3.10+ 标准库即可导入和运行测试**。
-- 可选重依赖（`opencv-python`、`mss`、`rapidocr-onnxruntime`、`edge-tts`、`openai`、`pyyaml`）必须在函数内部懒加载并做好优雅降级。
+- 核心链路以及云端 LLM / TTS 调用（`core/`、`adapters/m3guo/minimap_tracker.py`、`adapters/m3guo/rules.py`、`brain/`、`voice/tts_client.py`、`ui_bridge/`、`tests/`）全部使用 **Python 3.10+ 标准库**（HTTPS 请求直接走 `urllib`），不要重新引入 `openai`、`dashscope`、`edge-tts` 等重型 SDK。
+- 可选视觉依赖（`opencv-python`、`mss`、`rapidocr-onnxruntime`）必须在函数内部懒加载并做好优雅降级。
 
 ## 关键模块职责
 

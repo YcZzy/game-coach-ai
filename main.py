@@ -33,13 +33,11 @@ def _build_tts(cfg) -> TtsClient:
         cache_dir=str(tts_cfg.get("cache_dir", "voice/emergency_cache")),
         play_audio=bool(tts_cfg.get("play_audio", False)),
         api_key=api_key,
-        tts_model=str(tts_cfg.get("model", "cosyvoice-v1")),
+        tts_model=str(tts_cfg.get("model", "qwen3-tts-flash")),
     )
 
 
 def _select_voice(personas: PersonaManager, tts: TtsClient) -> str:
-    if tts.backend == "dashscope":
-        return personas.current.cosyvoice_voice
     return personas.current.voice
 
 

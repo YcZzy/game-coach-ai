@@ -172,15 +172,17 @@ class TestCorePipeline(unittest.TestCase):
 
     def test_dashscope_tts_and_persona_voice(self) -> None:
         pm = PersonaManager(default_persona="bro")
-        self.assertEqual(pm.current.cosyvoice_voice, "longlaotie")
+        self.assertEqual(pm.current.voice, "Dylan")
+        pm.switch("coach")
+        self.assertEqual(pm.current.voice, "Ethan")
         pm.switch("companion")
-        self.assertEqual(pm.current.cosyvoice_voice, "longxiaochun")
+        self.assertEqual(pm.current.voice, "Cherry")
 
         ev = GameEvent(game="m3guo", event="player_kill", priority=EventPriority.P3_EMOTION)
         out = pm.render_template(ev)
-        tts = TtsClient(backend="dashscope", play_audio=False, api_key="")
-        channel = tts.speak(out, voice_name=pm.current.cosyvoice_voice)
-        self.assertEqual(channel, "dashscope")
+        tts = TtsClient(backend="dashscope_http", play_audio=False, api_key="")
+        channel = tts.speak(out, voice_name=pm.current.voice)
+        self.assertEqual(channel, "dashscope_http")
         self.assertEqual(tts.synth_count, 1)
 
 

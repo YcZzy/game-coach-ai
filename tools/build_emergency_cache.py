@@ -1,6 +1,6 @@
-"""P0 紧急预警预录语音缓存生成工具。
+"""P0 紧急预警预录语音缓存生成工具（纯标准库直连 qwen3-tts-flash HTTP API）。
 
-使用免费 edge-tts 按 3 套人设批量预生成 P0 救命短句到 voice/emergency_cache/，
+按 3 套人设批量预生成 P0 救命短句到 voice/emergency_cache/，
 对局中触发防 Gank / 残血预警时直接秒播本地音频（< 0.5s，零 API 成本）。
 
 用法：
@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 from pathlib import Path
 import sys
 
@@ -20,8 +19,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from brain.persona_manager import PersonaManager
+from core.config import load_config
+from voice.tts_client import TtsClient
 
-# 与 PersonaOutput.cache_key 对应的固定救命短句（避免依赖动态占位符）
 P0_FIXED_LINES: dict[str, dict[str, str]] = {
     "bro": {
         "gank_warning": "别压了兄弟！对面有人不见了，小心来抓你！",
@@ -41,13 +41,15 @@ P0_FIXED_LINES: dict[str, dict[str, str]] = {
 }
 
 
-async def generate_cache(cache_dir: Path, persona_filter: str | None = None) -> int:
-    try:
-        import edge_tts
-    except ImportError as exc:
-        raise SystemExit("缺少 edge-tts，请先安装：pip install -e '.[voice]'") from exc
-
-    cache_dir.mkdir(parents=True, exist_ok=True)
+def generate_cache(cache_dir: Path, persona_filter: str | None = None) -> int:
+    cfg = load_config()
+    api_key = str(cfg.tts.get("api_key") or cfg.llm.get("api_key") or "")
+    tts = TtsClient(
+        backend="dashscope_http",
+        cache_dir=cache_dir,
+        api_key=api_key,
+        tts_model=str(cfg.tts.get("model") or "qwen3-tts-flash"),
+    )
     pm = PersonaManager()
     count = 0
 
@@ -58,21 +60,20 @@ async def generate_cache(cache_dir: Path, persona_filter: str | None = None) -> 
         voice_name = pm.current.voice
         lines = P0_FIXED_LINES.get(pid, {})
         for event_name, text in lines.items():
-            out_path = cache_dir / f"{pid}_{event_name}.mp3"
-            communicate = edge_tts.Communicate(text, voice_name)
-            await communicate.save(str(out_path))
+            out_path = cache_dir / f"{pid}_{event_name}.wav"
+            tts.synthesize_to_file(text, voice_name, out_path)
             print(f"[OK] {out_path.name} ({voice_name}) -> {text}")
             count += 1
     return count
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="批量预生成 P0 紧急预警本地语音缓存")
+    parser = argparse.ArgumentParser(description="批量预生成 P0 紧急预警本地语音缓存（qwen3-tts-flash）")
     parser.add_argument("--cache-dir", default=str(ROOT / "voice" / "emergency_cache"), help="缓存输出目录")
     parser.add_argument("--persona", choices=["bro", "coach", "companion"], default=None, help="仅生成指定人设")
     args = parser.parse_args()
 
-    total = asyncio.run(generate_cache(Path(args.cache_dir), args.persona))
+    total = generate_cache(Path(args.cache_dir), args.persona)
     print(f"完成，共生成 {total} 条 P0 预录语音。")
 
 

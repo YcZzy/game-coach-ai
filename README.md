@@ -19,12 +19,12 @@
   - 外置可配置娱乐模式 BOSS 时间轴 (`boss_schedule.json`：默认第一波 BOSS `12:30`、炎魔 `17:30`)
   - 确定性战术规则引擎 (`rules.py`：防抓 / 残血 / BOSS / 炎魔 / 推塔 / 刷钱 / 对线抢 2 / 游走黄金期 / 击杀死亡)
 - **大脑、人设与记忆层 (`brain/`)**
-  - 内置 3 套人设 (`personas/`：`bro` 开黑老哥 / `coach` 冷静教练 / `companion` 元气陪玩)
-  - OpenAI 兼容快 LLM 客户端 (`llm_client.py`，支持事件润色与自由问答；无 API Key 自动模板 + 本地攻略库兜底)
+  - 内置 3 套人设 (`personas/`：`bro` 开黑老哥 `Dylan` / `coach` 冷静教练 `Ethan` / `companion` 元气陪玩 `Cherry`)
+  - 纯标准库 HTTP 直连快 LLM 客户端 (`llm_client.py`，阿里云百炼 `qwen-flash`，支持事件润色与自由问答；无 API Key 自动模板 + 本地攻略库兜底)
   - SQLite 攻略知识库 (`rag_sqlite.py`，预置娱乐模式炎魔/抢 2/防抓/推塔/掠夺刷钱/出装/游走词条，支持自然语言打分检索 `search_query`)
   - SQLite 长期记忆 (`memory_store.py`) 与赛后复盘生成器 (`match_summary.py`)
 - **语音链路层 (`voice/`)**
-  - TTS 统一接口 (`tts_client.py`：P0 本地预录语音缓存优先、支持 `console` / `edge-tts` / 音频打断终止)
+  - 纯标准库 HTTP 直连 `qwen3-tts-flash` (`tts_client.py`：P0 本地预录语音缓存优先、支持 `console` / `dashscope_http` / 音频打断终止)
   - 免提 VAD / ASR 接口骨架 (`vad_asr.py`)
 - **Live2D 桌宠桥接层 (`ui_bridge/`)**
   - 面向 `Open-LLM-VTuber` 的 WebSocket 消息桥接 (`vtuber_client.py`)：非对局 `desktop_companion`、对局中自动切换 `in_game_minimal`（贴边缩放 + 鼠标穿透）
@@ -59,10 +59,12 @@ python3 main.py --mode chat --persona bro
 python3 -m unittest discover -s tests -v
 ```
 
-### 4. 安装可选依赖（实机视觉 / 语音 / 云端 LLM）
+### 4. 安装可选视觉依赖（仅实机抓屏 / 录屏回放需要）
+
+核心调度 + 云端 `qwen-flash` LLM + 云端 `qwen3-tts-flash` TTS 全部使用 **Python 标准库**，无需安装任何第三方 SDK。
 
 ```bash
-pip install -e ".[vision,voice,llm]"
+pip3 install -e ".[vision]"
 ```
 
 ### 5. 批量生成 P0 预录语音缓存
