@@ -13,12 +13,15 @@ import time
 from adapters.m3guo.adapter import M3GuoAdapter
 from adapters.m3guo.capture import ScreenCapturer
 from brain.llm_client import FastLlmClient
+from brain.match_summary import build_post_game_summary
+from brain.memory_store import MemoryStore
 from brain.persona_manager import PersonaManager
 from brain.rag_sqlite import StrategyKnowledgeBase
 from core.config import load_config
 from core.events import GamePhase, GameStateSnapshot
 from core.priority_queue import EventPriorityQueue
 from core.state_machine import GameStateMachine
+from ui_bridge.vtuber_client import VtuberBridgeClient
 from voice.tts_client import TtsClient
 
 
@@ -28,14 +31,23 @@ def run_demo(persona_id: str | None = None) -> None:
     personas = PersonaManager(default_persona=persona_id or cfg.persona)
     llm = FastLlmClient(cfg.llm, personas)
     kb = StrategyKnowledgeBase()
+    memory = MemoryStore()
+    bridge = VtuberBridgeClient(enabled=False)
     tts = TtsClient(backend=cfg.tts.get("backend", "console"), cache_dir=cfg.tts.get("cache_dir", "voice/emergency_cache"))
     queue = EventPriorityQueue()
     fsm = GameStateMachine()
     adapter = M3GuoAdapter(rules_config=cfg.rules)
 
-    fsm.on_change(lambda old, new: print(f"[STATE] {old.value} -> {new.value}"))
+    def _on_phase(old: GamePhase, new: GamePhase) -> None:
+        msg = bridge.sync_phase(new)
+        print(f"[STATE] {old.value} -> {new.value} | 桌宠模式: {msg.payload['mode']}")
+
+    fsm.on_change(_on_phase)
     fsm.transition_to(GamePhase.PRE_GAME)
     fsm.transition_to(GamePhase.IN_GAME)
+
+    gank_count = 0
+    boss_count = 0
 
     print(f"\n=== Demo 启动 | 游戏: 梦三国 | 人设: {personas.current.name} ({personas.current.id}) ===\n")
 
@@ -59,15 +71,36 @@ def run_demo(persona_id: str | None = None) -> None:
             accepted, should_interrupt = queue.push(ev, now=snap.timestamp)
             if accepted and should_interrupt:
                 tts.cancel_current()
+                bridge.push_interrupt()
                 print("  [INTERRUPT] 触发 P0 高优打断！")
         while (pending := queue.pop()) is not None:
+            if pending.event in {"gank_warning", "gank_danger_near"}:
+                gank_count += 1
+            elif pending.event == "boss_upcoming":
+                boss_count += 1
             hints = kb.search("m3guo", pending.event.split("_")[0])
             out = llm.phrase_event(pending, strategy_hint=hints[0] if hints else "")
             tts.speak(out, voice_name=personas.current.voice)
+            bridge.push_speech(out)
 
     fsm.transition_to(GamePhase.POST_GAME)
+    record, summary_out = build_post_game_summary(
+        persona_id=personas.current.id,
+        hero="关羽",
+        kills=1,
+        deaths=3,
+        assists=2,
+        gank_warnings=gank_count,
+        boss_alerts=boss_count,
+        result="loss",
+    )
+    memory.save_match(record)
+    tts.speak(summary_out, voice_name=personas.current.voice)
+    bridge.push_speech(summary_out)
+    print(f"[MEMORY] {memory.build_player_context()}")
+    memory.close()
     kb.close()
-    print(f"\n=== Demo 结束 | 播报: {tts.synth_count + tts.cache_hits} 次 | 冷却丢弃: {queue.dropped_count} 次 | LLM 调用: {llm.call_count} 次 ===")
+    print(f"\n=== Demo 结束 | 播报: {tts.synth_count + tts.cache_hits} 次 | 冷却丢弃: {queue.dropped_count} 次 | 桌宠消息: {len(bridge.history)} 条 | LLM 调用: {llm.call_count} 次 ===")
 
 
 def run_live(persona_id: str | None = None) -> None:

@@ -8,11 +8,14 @@ from adapters.m3guo.minimap_tracker import MinimapTracker
 from adapters.m3guo.ocr_reader import parse_gold, parse_kda, parse_match_clock
 from adapters.m3guo.rules import M3GuoRuleEngine
 from brain.llm_client import FastLlmClient
+from brain.match_summary import build_post_game_summary
+from brain.memory_store import MemoryStore
 from brain.persona_manager import PersonaManager
 from brain.rag_sqlite import StrategyKnowledgeBase
 from core.events import EventPriority, GameEvent, GamePhase, GameStateSnapshot
 from core.priority_queue import EventPriorityQueue
 from core.state_machine import GameStateMachine
+from ui_bridge.vtuber_client import VtuberBridgeClient
 
 
 class TestCorePipeline(unittest.TestCase):
@@ -144,6 +147,27 @@ class TestCorePipeline(unittest.TestCase):
             self.assertTrue(out.text.startswith("建议："))
         finally:
             kb.close()
+
+    def test_memory_store_and_post_game_summary(self) -> None:
+        store = MemoryStore()
+        try:
+            rec, out = build_post_game_summary("bro", "关羽", 6, 2, 5, gank_warnings=3, boss_alerts=2, result="win")
+            store.save_match(rec)
+            self.assertIn("关羽", out.text)
+            ctx = store.build_player_context()
+            self.assertIn("1 胜 0 负", ctx)
+            self.assertIn("关羽", ctx)
+        finally:
+            store.close()
+
+    def test_vtuber_bridge_window_mode(self) -> None:
+        bridge = VtuberBridgeClient(enabled=False)
+        m1 = bridge.sync_phase(GamePhase.IN_GAME)
+        self.assertEqual(m1.payload["mode"], "in_game_minimal")
+        self.assertTrue(m1.payload["click_through"])
+        m2 = bridge.sync_phase(GamePhase.POST_GAME)
+        self.assertEqual(m2.payload["mode"], "desktop_companion")
+        self.assertFalse(m2.payload["click_through"])
 
 
 if __name__ == "__main__":
