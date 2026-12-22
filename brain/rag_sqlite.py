@@ -20,7 +20,7 @@ DEFAULT_TIPS = [
     ("m3guo", "对线", "抢2 补刀 消耗 仇恨", "开局第一波兵加第二波首兵可升 2 级，抢 2 打技能差；对拼时注意拉掉小兵仇恨避免白掉血。"),
     ("m3guo", "防抓", "消失 压线 视野 河道", "对面中单或游走位消失超过 6-8 秒，压线过深必须先回撤到安全距离，卡好河道与树林视野阴影。"),
     ("m3guo", "推塔", "减员 推塔 推进 上高 号角", "敌方减员 2 人以上且我方血量健康时，优先拿外塔扩大地图控制；拿到上古号角后可协同兵线总攻高地。"),
-    ("m3guo", "发育", "刷钱 掠夺 TP 远线 猎空爪 金沙影", "娱乐局奉行掠夺式刷钱：清本路线→收己野→掠夺敌野并用 TP 收无人远线；打野位可关注猎空爪过渡、金沙影等野区装备加快成型。"),
+    ("m3guo", "发育", "刷钱 打野 打野位 掠夺 TP 远线 猎空爪 金沙影", "娱乐局奉行掠夺式刷钱：清本路线→收己野→掠夺敌野并用 TP 收无人远线；打野位可关注猎空爪过渡、金沙影等野区装备加快成型。"),
     ("m3guo", "出装", "跳石 御魔 BKB 红甲 专属 无双刃盾 碎甲之锥", "跳石依然是先手开团与逃生灵魂装；多控阵容输出位务必补御魔（青钢枪/盘龙枪）或红甲；对抗高物理爆发可考虑真*无双刃盾，破高甲可用碎甲之锥。"),
     ("m3guo", "节奏", "游走 支援 抱团 葫芦娃 五行增益", "4-11 级是游走黄金期，推完线多看小地图打以多打少；常备 TP 及时支援并关注野区五行增益，切忌逆风单带一个一个送。"),
 ]
@@ -63,7 +63,8 @@ class StrategyKnowledgeBase:
                     tip = str(hero.get("tip", "")).strip()
                     kw = str(hero.get("keywords", name)).strip()
                     if name and tip:
-                        rows.append(("m3guo", f"英雄:{name}", kw, tip))
+                        content = tip if name in tip else f"【{name}】{tip}"
+                        rows.append(("m3guo", f"英雄:{name}", kw, content))
             self._conn.executemany(
                 "INSERT INTO strategy_tips (game, category, keywords, content) VALUES (?, ?, ?, ?)",
                 rows,
