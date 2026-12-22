@@ -30,6 +30,9 @@ dev = [
     "pytest>=8.0.0",
 ]
 
+[tool.setuptools.packages.find]
+include = ["core*", "adapters*", "brain*", "voice*", "ui_bridge*", "tools*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
