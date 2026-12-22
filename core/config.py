@@ -1,0 +1,52 @@
+"""配置加载器。优先读取 config.yaml，其次 config.example.yaml。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from core.yaml_loader import load_yaml_file
+
+
+@dataclass
+class AppConfig:
+    game: str = "m3guo"
+    persona: str = "bro"
+    vision: dict[str, Any] = field(default_factory=lambda: {"fast_fps": 2.5, "slow_interval_sec": 2.5, "roi_profile": "default"})
+    rules: dict[str, Any] = field(
+        default_factory=lambda: {
+            "gank_missing_sec": 8.0,
+            "gank_cooldown_sec": 18.0,
+            "boss_warn_before_sec": 30,
+            "tower_min_enemy_dead": 2,
+            "farm_cooldown_sec": 60.0,
+            "lane_tip_cooldown_sec": 90.0,
+        }
+    )
+    llm: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "base_url": "", "api_key": "", "model": "qwen-turbo", "timeout_sec": 5.0})
+    tts: dict[str, Any] = field(default_factory=lambda: {"backend": "console", "cache_dir": "voice/emergency_cache", "play_audio": False})
+
+
+def load_config(path: str | Path | None = None) -> AppConfig:
+    candidates: list[Path] = []
+    if path is not None:
+        candidates.append(Path(path))
+    else:
+        candidates.extend([Path("config.yaml"), Path("config.example.yaml")])
+
+    raw: dict[str, Any] = {}
+    for candidate in candidates:
+        if candidate.exists():
+            raw = load_yaml_file(candidate)
+            break
+
+    defaults = AppConfig()
+    return AppConfig(
+        game=str(raw.get("game", defaults.game)),
+        persona=str(raw.get("persona", defaults.persona)),
+        vision={**defaults.vision, **(raw.get("vision") or {})},
+        rules={**defaults.rules, **(raw.get("rules") or {})},
+        llm={**defaults.llm, **(raw.get("llm") or {})},
+        tts={**defaults.tts, **(raw.get("tts") or {})},
+    )

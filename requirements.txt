@@ -1,0 +1,14 @@
+# 核心轻量依赖
+pyyaml>=6.0
+
+# 视觉感知（实机抓屏 / ROI 标定 / 离线回放需要）
+# mss>=9.0.1
+# numpy>=1.26.0
+# opencv-python>=4.9.0
+# rapidocr-onnxruntime>=1.3.0
+
+# 语音合成（内测免费验证）
+# edge-tts>=6.1.12
+
+# 云端 LLM 客户端（OpenAI 兼容接口：Qwen-Flash / 豆包 / DeepSeek）
+# openai>=1.30.0

@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Local secrets & runtime config
+config.yaml
+.env
+*.local.json
+
+# Data & media caches
+voice/emergency_cache/*.wav
+voice/emergency_cache/*.mp3
+*.mp4
+*.mkv
+*.avi
+data/*.db
+data/chroma/
+
+# OS & IDE
+.DS_Store
+.vscode/
+.idea/

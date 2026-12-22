@@ -1,0 +1,117 @@
+"""核心链路单元测试（纯标准库 unittest，无额外依赖也可运行）。"""
+
+from __future__ import annotations
+
+import unittest
+
+from adapters.m3guo.minimap_tracker import MinimapTracker
+from adapters.m3guo.ocr_reader import parse_gold, parse_kda, parse_match_clock
+from adapters.m3guo.rules import M3GuoRuleEngine
+from brain.persona_manager import PersonaManager
+from brain.rag_sqlite import StrategyKnowledgeBase
+from core.events import EventPriority, GameEvent, GamePhase, GameStateSnapshot
+from core.priority_queue import EventPriorityQueue
+from core.state_machine import GameStateMachine
+
+
+class TestCorePipeline(unittest.TestCase):
+    def test_priority_queue_ordering_cooldown_and_interrupt(self) -> None:
+        q = EventPriorityQueue()
+        e_low = GameEvent(game="m3guo", event="player_kill", priority=EventPriority.P3_EMOTION, cooldown_sec=10, timestamp=1.0)
+        e_high = GameEvent(game="m3guo", event="gank_warning", priority=EventPriority.P0_EMERGENCY, cooldown_sec=15, timestamp=2.0)
+
+        ok, interrupt = q.push(e_low)
+        self.assertTrue(ok)
+        self.assertFalse(interrupt)
+
+        # 冷却期内重复事件必须被丢弃
+        ok_dup, _ = q.push(GameEvent(game="m3guo", event="player_kill", priority=EventPriority.P3_EMOTION, cooldown_sec=10, timestamp=5.0))
+        self.assertFalse(ok_dup)
+        self.assertEqual(q.dropped_count, 1)
+
+        # P0 事件触发打断并优先出队
+        ok_p0, interrupt_p0 = q.push(e_high)
+        self.assertTrue(ok_p0)
+        self.assertTrue(interrupt_p0)
+        first = q.pop()
+        self.assertIsNotNone(first)
+        self.assertEqual(first.event, "gank_warning")
+
+    def test_state_machine_transitions(self) -> None:
+        fsm = GameStateMachine()
+        self.assertEqual(fsm.phase, GamePhase.IDLE_DESKTOP)
+        self.assertTrue(fsm.transition_to(GamePhase.PRE_GAME))
+        self.assertTrue(fsm.transition_to(GamePhase.IN_GAME))
+        self.assertTrue(fsm.is_in_game())
+        self.assertTrue(fsm.transition_to(GamePhase.POST_GAME))
+        self.assertFalse(fsm.transition_to(GamePhase.IN_GAME))  # 非法直跳
+
+    def test_minimap_tracker_missing_and_danger(self) -> None:
+        tracker = MinimapTracker(enemy_ids=["mid", "jg"], danger_zone_radius=0.2)
+        tracker.update(now=10.0, visible_positions={"mid": (0.5, 0.5), "jg": (0.2, 0.2)}, player_pos=(0.8, 0.8))
+        # mid 消失 9 秒，jg 靠近玩家
+        missing, near = tracker.update(now=19.0, visible_positions={"jg": (0.75, 0.78)}, player_pos=(0.8, 0.8))
+        self.assertAlmostEqual(missing["mid"], 9.0)
+        self.assertIn("jg", near)
+
+        # 死亡敌方不累计消失时长
+        missing2, _ = tracker.update(now=25.0, visible_positions={}, alive_map={"mid": False}, player_pos=(0.8, 0.8))
+        self.assertNotIn("mid", missing2)
+
+    def test_m3guo_rules_gank_boss_tower_farm(self) -> None:
+        engine = M3GuoRuleEngine({"gank_missing_sec": 8.0, "boss_warn_before_sec": 30, "tower_min_enemy_dead": 2})
+
+        s1 = GameStateSnapshot(
+            game="m3guo",
+            timestamp=100.0,
+            match_time_sec=455.0,  # 距离 480s BOSS 刷新 25 秒
+            phase=GamePhase.IN_GAME,
+            player_hero="关羽",
+            lane_enemy_hero="司马懿",
+            is_overextended=True,
+            missing_enemies={"司马懿": 9.5},
+            enemies_alive=3,
+            hp_ratio=0.8,
+            gold=1850,
+        )
+        names = {e.event for e in engine.evaluate(s1)}
+        self.assertIn("gank_warning", names)
+        self.assertIn("boss_upcoming", names)
+        self.assertIn("push_tower_window", names)
+        self.assertIn("lane_opening_tip", names)
+        self.assertIn("farm_item_ready", names)
+
+    def test_ocr_parsers(self) -> None:
+        self.assertEqual(parse_match_clock("12:34"), 754.0)
+        self.assertEqual(parse_kda("5 / 2 / 7"), (5, 2, 7))
+        self.assertEqual(parse_gold("2,450"), 2450)
+
+    def test_personas_and_death_streak(self) -> None:
+        pm = PersonaManager(default_persona="bro")
+        self.assertEqual(set(pm.available_ids()), {"bro", "coach", "companion"})
+
+        death_streak = GameEvent(
+            game="m3guo",
+            event="player_death",
+            priority=EventPriority.P3_EMOTION,
+            data={"kills": 0, "deaths": 3, "death_streak": 3},
+        )
+        bro_out = pm.render_template(death_streak)
+        self.assertEqual(bro_out.emotion, "comfort")
+        self.assertIn("别上头", bro_out.text)
+
+        pm.switch("coach")
+        coach_out = pm.render_template(death_streak)
+        self.assertIn("连续阵亡", coach_out.text)
+
+    def test_sqlite_rag_search(self) -> None:
+        kb = StrategyKnowledgeBase()
+        try:
+            hits = kb.search("m3guo", "BOSS")
+            self.assertGreaterEqual(len(hits), 1)
+        finally:
+            kb.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,117 @@
+"""Game Coach AI 主入口。
+
+支持模式：
+- demo   : 无需游戏/显卡/API Key，直接模拟一局梦三国典型战术节点跑通全链路；
+- live   : 外置屏幕实时抓屏（需要安装 .[vision] 依赖）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import time
+
+from adapters.m3guo.adapter import M3GuoAdapter
+from adapters.m3guo.capture import ScreenCapturer
+from brain.llm_client import FastLlmClient
+from brain.persona_manager import PersonaManager
+from brain.rag_sqlite import StrategyKnowledgeBase
+from core.config import load_config
+from core.events import GamePhase, GameStateSnapshot
+from core.priority_queue import EventPriorityQueue
+from core.state_machine import GameStateMachine
+from voice.tts_client import TtsClient
+
+
+def run_demo(persona_id: str | None = None) -> None:
+    """模拟一局梦三国从开局对线 → 防 Gank → 刷钱 → BOSS → 推塔 → 击杀/死亡的全链路。"""
+    cfg = load_config()
+    personas = PersonaManager(default_persona=persona_id or cfg.persona)
+    llm = FastLlmClient(cfg.llm, personas)
+    kb = StrategyKnowledgeBase()
+    tts = TtsClient(backend=cfg.tts.get("backend", "console"), cache_dir=cfg.tts.get("cache_dir", "voice/emergency_cache"))
+    queue = EventPriorityQueue()
+    fsm = GameStateMachine()
+    adapter = M3GuoAdapter(rules_config=cfg.rules)
+
+    fsm.on_change(lambda old, new: print(f"[STATE] {old.value} -> {new.value}"))
+    fsm.transition_to(GamePhase.PRE_GAME)
+    fsm.transition_to(GamePhase.IN_GAME)
+
+    print(f"\n=== Demo 启动 | 游戏: 梦三国 | 人设: {personas.current.name} ({personas.current.id}) ===\n")
+
+    demo_timeline = [
+        ("00:20 开局对线", GameStateSnapshot(game="m3guo", timestamp=20, match_time_sec=20, phase=GamePhase.IN_GAME, player_hero="关羽", lane_enemy_hero="司马懿", gold=650)),
+        ("03:45 对面中单消失 9s + 压线过深", GameStateSnapshot(game="m3guo", timestamp=225, match_time_sec=225, phase=GamePhase.IN_GAME, is_overextended=True, missing_enemies={"司马懿": 9.2}, gold=1200)),
+        ("03:48 同事件冷却期（应被去重过滤）", GameStateSnapshot(game="m3guo", timestamp=228, match_time_sec=228, phase=GamePhase.IN_GAME, is_overextended=True, missing_enemies={"司马懿": 12.0}, gold=1220)),
+        ("05:10 经济突破 1800 关键装阈值", GameStateSnapshot(game="m3guo", timestamp=310, match_time_sec=310, phase=GamePhase.IN_GAME, gold=1860)),
+        ("07:35 BOSS 刷新前 25 秒", GameStateSnapshot(game="m3guo", timestamp=455, match_time_sec=455, phase=GamePhase.IN_GAME, gold=2100)),
+        ("08:15 拿到击杀", GameStateSnapshot(game="m3guo", timestamp=495, match_time_sec=495, phase=GamePhase.IN_GAME, kills=1, enemies_alive=4, gold=2450)),
+        ("08:25 对面减员 2 人，推塔窗口", GameStateSnapshot(game="m3guo", timestamp=505, match_time_sec=505, phase=GamePhase.IN_GAME, kills=1, enemies_alive=3, hp_ratio=0.82, gold=2500)),
+        ("10:02 连续阵亡 3 次（触发安慰话术）", GameStateSnapshot(game="m3guo", timestamp=602, match_time_sec=602, phase=GamePhase.IN_GAME, kills=1, deaths=3, death_streak=3, enemies_alive=5, gold=2600)),
+    ]
+
+    for label, snap in demo_timeline:
+        print(f"--- [{label}] ---")
+        events = adapter.process_snapshot(snap)
+        for ev in events:
+            accepted, should_interrupt = queue.push(ev, now=snap.timestamp)
+            if accepted and should_interrupt:
+                tts.cancel_current()
+                print("  [INTERRUPT] 触发 P0 高优打断！")
+        while (pending := queue.pop()) is not None:
+            hints = kb.search("m3guo", pending.event.split("_")[0])
+            out = llm.phrase_event(pending, strategy_hint=hints[0] if hints else "")
+            tts.speak(out, voice_name=personas.current.voice)
+
+    fsm.transition_to(GamePhase.POST_GAME)
+    kb.close()
+    print(f"\n=== Demo 结束 | 播报: {tts.synth_count + tts.cache_hits} 次 | 冷却丢弃: {queue.dropped_count} 次 | LLM 调用: {llm.call_count} 次 ===")
+
+
+def run_live(persona_id: str | None = None) -> None:
+    cfg = load_config()
+    capturer = ScreenCapturer()
+    adapter = M3GuoAdapter(
+        roi_profile=str(cfg.vision.get("roi_profile", "default")),
+        slow_interval_sec=float(cfg.vision.get("slow_interval_sec", 2.5)),
+        rules_config=cfg.rules,
+    )
+    personas = PersonaManager(default_persona=persona_id or cfg.persona)
+    llm = FastLlmClient(cfg.llm, personas)
+    tts = TtsClient(backend=cfg.tts.get("backend", "console"), cache_dir=cfg.tts.get("cache_dir", "voice/emergency_cache"))
+    queue = EventPriorityQueue()
+    interval = 1.0 / max(0.5, float(cfg.vision.get("fast_fps", 2.5)))
+
+    print(f"实时模式已启动（按 Ctrl+C 停止）| 人设: {personas.current.name} | 采样间隔: {interval:.2f}s")
+    try:
+        while True:
+            t0 = time.time()
+            frame = capturer.grab()
+            _, events = adapter.process_frame(frame, t0)
+            for ev in events:
+                accepted, should_interrupt = queue.push(ev, now=t0)
+                if accepted and should_interrupt:
+                    tts.cancel_current()
+            while (pending := queue.pop()) is not None:
+                out = llm.phrase_event(pending)
+                tts.speak(out, voice_name=personas.current.voice)
+            sleep_for = max(0.0, interval - (time.time() - t0))
+            time.sleep(sleep_for)
+    except KeyboardInterrupt:
+        print("\n已停止实时模式。")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Game Coach AI - 实时战术教练与陪玩助手")
+    parser.add_argument("--mode", choices=["demo", "live"], default="demo", help="运行模式")
+    parser.add_argument("--persona", choices=["bro", "coach", "companion"], default=None, help="人设切换")
+    args = parser.parse_args()
+
+    if args.mode == "demo":
+        run_demo(args.persona)
+    else:
+        run_live(args.persona)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,33 @@
+# 复制为 config.yaml 后按需修改（config.yaml 已加入 .gitignore）
+game: m3guo            # m3guo | lol
+persona: bro           # bro | coach | companion
+
+# 视觉采样配置（保帧率优先）
+vision:
+  fast_fps: 2.5        # 快通道：小地图、血量、灰屏状态
+  slow_interval_sec: 2.5  # 慢通道：时钟、KDA、经济 OCR
+  roi_profile: "default"
+
+# 战术预警阈值（宁可保守少说，绝不乱报警）
+rules:
+  gank_missing_sec: 8.0
+  gank_cooldown_sec: 18.0
+  boss_warn_before_sec: 30
+  tower_min_enemy_dead: 2
+  farm_cooldown_sec: 60.0
+  lane_tip_cooldown_sec: 90.0
+
+# 云端快 LLM（OpenAI 兼容接口：Qwen-Flash / 豆包 / DeepSeek）
+# 留空时自动使用本地人设模板兜底，零成本跑通闭环
+llm:
+  enabled: false
+  base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+  api_key: ""
+  model: "qwen-turbo"
+  timeout_sec: 5.0
+
+# 语音合成配置
+tts:
+  backend: "console"   # console | edge | cloud
+  cache_dir: "voice/emergency_cache"
+  play_audio: false
