@@ -25,6 +25,8 @@ voice/emergency_cache/*_v[0-9].wav
 *.mkv
 *.avi
 data/*.db
+data/*.db-wal
+data/*.db-shm
 data/*.log
 data/frames/
 data/chroma/

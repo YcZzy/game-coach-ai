@@ -27,7 +27,7 @@
 - `ui_bridge/`：`Open-LLM-VTuber` / Live2D 桌宠桥接协议 (`vtuber_client.py`)、内置轻量桌面宠物 (`local_pet.py`)、对局内微 HUD 状态模型 (`micro_hud.py`)。
 - `tools/`：ROI 标定器 (`roi_calibrator.py`, `auto_calibrate.py`)、离线视频回放测试器 (`replay_tester.py`)、P0 语音缓存生成 (`build_emergency_cache.py`)、Windows 打包 (`build_windows_bundle.py`)、官网英雄头像抓取 (`fetch_hero_icons.py`)、官方 AI 资料库抓取 (`fetch_m3_ai_kb.py`)。
 - `evals/`：离线评测闸门 (`run_all.py`：英雄归一化 / DT26 价格 / RAG Top-2 / 出装黄金用例)，已接入 `.github/workflows/ci.yml`。
-- Windows 管理员启动脚本：`run_live_admin.py` / `run_live_admin.cmd` / `restart_live_admin.cmd`（解决游戏以管理员权限运行时 UIPI 拦截 F8 按住说话按键的问题；可用环境变量 `GAME_COACH_PYTHON` 指定 Python 解释器）。
+- Windows 管理员启动脚本：`run_live_admin.py` / `run_live_admin.cmd` / `restart_live_admin.cmd`（解决游戏以管理员权限运行时 UIPI 拦截 F8 按住说话按键的问题；可用环境变量 `GAME_COACH_PYTHON` 指定 Python 解释器；脚本会按候选顺序探测并选用带视觉依赖的解释器，含 `.workbuddy` 自带 Python，避免提权后 PATH 落到缺依赖的系统 Python）。
 
 ## 修改前后的必跑验证
 
