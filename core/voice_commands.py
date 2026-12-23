@@ -39,7 +39,7 @@ _CN_NUM = {
 
 @dataclass(slots=True)
 class VoiceCommand:
-    kind: str  # switch_persona | mute | unmute | verbosity | replay | item_owned | status | highlights | recap | set_preference | pet_toggle
+    kind: str  # switch_persona | mute | quiet | unmute | verbosity | replay | item_owned | status | highlights | recap | set_preference | pet_toggle
     value: str = ""
     seconds: float = 0.0
     max_priority: EventPriority | None = None
@@ -52,6 +52,7 @@ class CoachControlState:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._muted_until: float = 0.0
+        self._quiet_until: float = 0.0
         self._max_priority: EventPriority = EventPriority.P3_EMOTION
         self._last_spoken: str = ""
 
@@ -72,29 +73,44 @@ class CoachControlState:
                 self._last_spoken = clean
 
     def mute_for(self, seconds: float, now: float | None = None) -> None:
+        """硬静音：指定时间内静音全部播报（含 P0）。"""
         ts = time.time() if now is None else now
         with self._lock:
             self._muted_until = max(self._muted_until, ts + max(5.0, float(seconds)))
 
+    def quiet_for(self, seconds: float, now: float | None = None) -> None:
+        """软安静：抑制 P1–P3 播报，但保留 P0 致命危险提醒。"""
+        ts = time.time() if now is None else now
+        with self._lock:
+            self._quiet_until = max(self._quiet_until, ts + max(5.0, float(seconds)))
+
     def unmute(self) -> None:
         with self._lock:
             self._muted_until = 0.0
+            self._quiet_until = 0.0
 
     def is_muted(self, now: float | None = None) -> bool:
         ts = time.time() if now is None else now
         with self._lock:
             return ts < self._muted_until
 
+    def is_quiet(self, now: float | None = None) -> bool:
+        ts = time.time() if now is None else now
+        with self._lock:
+            return ts < self._quiet_until
+
     def set_max_priority(self, prio: EventPriority) -> None:
         with self._lock:
             self._max_priority = prio
 
     def should_speak(self, priority: EventPriority, now: float | None = None) -> bool:
-        """P0 紧急预警永远可突破“安静模式”以外的低密度限制；静音期内全部静默。"""
+        """硬静音期全部静默；软安静期仅放行 P0 紧急预警；其余按播报密度过滤。"""
         ts = time.time() if now is None else now
         with self._lock:
             if ts < self._muted_until:
                 return False
+            if ts < self._quiet_until:
+                return priority == EventPriority.P0_EMERGENCY
             return int(priority) <= int(self._max_priority)
 
 
@@ -140,7 +156,11 @@ def parse_voice_command(text: str) -> VoiceCommand | None:
     if any(w in s for w in ("话多一点", "多说点", "全部播报", "正常播报", "恢复全部")):
         return VoiceCommand(kind="verbosity", value="full", max_priority=EventPriority.P3_EMOTION)
 
-    if any(w in s for w in ("闭嘴", "静音", "别说话", "先别说", "停一下")) or (
+    # 软安静模式（保留 P0 危险预警，避免团战前随手说“安静一下”错过被抓提醒）
+    if any(w in s for w in ("安静一下", "别吵", "团战安静", "暂时安静", "轻声点")):
+        return VoiceCommand(kind="quiet", seconds=_parse_duration_sec(s, default_sec=60.0))
+
+    if any(w in s for w in ("闭嘴", "彻底静音", "全静音", "静音", "别说话", "先别说", "停一下")) or (
         "安静" in s and not any(q in s for q in ("怎么", "如何", "打野", "补刀", "发育", "吗"))
     ):
         return VoiceCommand(kind="mute", seconds=_parse_duration_sec(s, default_sec=60.0))

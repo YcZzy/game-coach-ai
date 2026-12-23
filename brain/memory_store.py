@@ -124,6 +124,20 @@ class MemoryStore:
             )
             """
         )
+        # 本局关键转折点故事线（用于故事化赛后复盘）
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS match_story_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                persona_id TEXT NOT NULL,
+                hero TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                emotion TEXT NOT NULL DEFAULT 'calm',
+                created_at REAL NOT NULL
+            )
+            """
+        )
         # 兼容旧库平滑加列
         existing = {row[1] for row in self._conn.execute("PRAGMA table_info(match_history)").fetchall()}
         migrations = (
@@ -400,6 +414,49 @@ class MemoryStore:
             note_txt = "；".join(f"{k}:{v}" for k, v in list(notes.items())[:5])
             parts.append("记住的玩家信息：" + note_txt)
         return "；".join(parts)
+
+    def record_story_event(
+        self,
+        persona_id: str,
+        hero: str,
+        event_type: str,
+        summary: str,
+        emotion: str = "calm",
+        *,
+        max_keep: int = 80,
+        now: float | None = None,
+    ) -> None:
+        ts = time.time() if now is None else float(now)
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO match_story_events (persona_id, hero, event_type, summary, emotion, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (str(persona_id or "bro"), str(hero or "未知英雄"), str(event_type), str(summary)[:160], str(emotion), ts),
+            )
+            self._conn.execute(
+                "DELETE FROM match_story_events WHERE id NOT IN (SELECT id FROM match_story_events ORDER BY id DESC LIMIT ?)",
+                (max(10, int(max_keep)),),
+            )
+            self._conn.commit()
+
+    def recent_story_events(self, limit: int = 5, persona_id: str | None = None) -> list[dict[str, object]]:
+        with self._lock:
+            if persona_id:
+                rows = self._conn.execute(
+                    "SELECT persona_id, hero, event_type, summary, emotion, created_at FROM match_story_events WHERE persona_id = ? ORDER BY id DESC LIMIT ?",
+                    (str(persona_id), limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT persona_id, hero, event_type, summary, emotion, created_at FROM match_story_events ORDER BY id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [
+            {"persona_id": r[0], "hero": r[1], "event_type": r[2], "summary": r[3], "emotion": r[4], "created_at": r[5]}
+            for r in rows
+        ]
 
     def close(self) -> None:
         with self._lock:

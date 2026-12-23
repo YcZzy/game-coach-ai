@@ -83,3 +83,15 @@ templates:
     - "别急别急，先守在塔下安安心心刷点钱，一会儿就厉害起来啦~"
     - "抱抱呀，逆风局稳住就是赢了一半，我们不跟对面硬碰硬好不好~"
     - "没事哒，我陪你把装备补起来，后面肯定能打回来！"
+  rune_upcoming:
+    - "还有 {remain_sec} 秒就刷河道精元啦，去抢一个赚翻咯！"
+  enemy_invisible_ward_tip:
+    - "对面有 {enemies} 会隐身哦，右侧快捷栏记得买个反隐孔明灯防偷袭呀~"
+  economy_milestone:
+    - "提醒一下呀，{label}，别错过赚钱好时机哦！"
+  power_spike_item:
+    - "哇！{item} 做出来啦！现在超强势的，找机会带节奏吧~"
+  economy_idle_remind:
+    - "你已经攒了 {gold} 金啦，找个安全时间把 {buy_item} 买了会强很多哦！"
+  assist_cheer:
+    - "太棒啦！已经 {assists} 个助攻了，有你在队友超安心的~"

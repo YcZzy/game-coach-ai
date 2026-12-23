@@ -33,30 +33,30 @@ ROUTES: dict[str, ItemRoute] = {
         (
             ("抗魔皮甲", 450),
             ("速度之靴", 500),
-            ("法力*紫金靴", 1675),
-            ("太守之印", 1750),
+            ("法力*紫金靴", 1750),
             ("诸侯王冠", 2000),
             ("抵挡*红龙鳞甲", 5075),
         ),
-        "红甲挡指向技能，生存拉满",
+        "红龙鳞甲挡指向技能，生存拉满",
     ),
     "御魔*青钢枪": ItemRoute(
         "御魔*青钢枪",
         3800,
         (
-            ("抗魔皮甲", 450),
+            ("力量战斧", 1000),
+            ("砍刀", 1200),
             ("御魔*青钢枪", 3800),
         ),
         "青钢枪免控，专治法系控制",
     ),
     "真*无双刃盾": ItemRoute(
         "真*无双刃盾",
-        6500,
+        7000,
         (
             ("抗魔皮甲", 450),
-            ("格挡*无双刚盾", 2225),
+            ("格挡*无双钢盾", 2225),
             ("反射*钢刺刃盾", 3400),
-            ("真*无双刃盾", 6500),
+            ("真*无双刃盾", 7000),
         ),
         "无双刃盾反伤格挡，克制物理爆发",
     ),
@@ -75,21 +75,31 @@ ROUTES: dict[str, ItemRoute] = {
         (
             ("抗魔皮甲", 450),
             ("防御盔甲", 1400),
-            ("神界法杖", 2700),
+            ("神界法杖", 2300),
             ("霜环*玄冰银光铠", 4700),
         ),
         "冰甲减速减攻速，保命又留人",
     ),
     "永生*玄武之盾": ItemRoute(
         "永生*玄武之盾",
-        5400,
+        5100,
         (
             ("抗魔皮甲", 450),
             ("血石", 1100),
             ("魔界巨斧", 3100),
-            ("永生*玄武之盾", 5400),
+            ("永生*玄武之盾", 5100),
         ),
         "玄武盾撑血撑回复，前排顶得住",
+    ),
+    "瞬移*疾电靴": ItemRoute(
+        "瞬移*疾电靴",
+        3200,
+        (
+            ("速度之靴", 500),
+            ("闪耀之石", 2150),
+            ("瞬移*疾电靴", 3200),
+        ),
+        "跳石先手开团兼逃生",
     ),
     "闪耀之石": ItemRoute(
         "闪耀之石",
@@ -110,15 +120,15 @@ ROUTES: dict[str, ItemRoute] = {
         ),
         "金沙影刷钱快、打野疼",
     ),
-    "治疗*血魄玉石": ItemRoute(
-        "治疗*血魄玉石",
-        4625,
+    "治疗*麒麟血魄": ItemRoute(
+        "治疗*麒麟血魄",
+        5150,
         (
             ("抗魔皮甲", 450),
             ("血石", 1100),
-            ("治疗*血魄玉石", 4625),
+            ("治疗*麒麟血魄", 5150),
         ),
-        "血魄玉石回血续航，团战更耐打",
+        "麒麟血魄回血续航，团战更耐打",
     ),
     "专属武器": ItemRoute(
         "专属武器",
@@ -275,7 +285,7 @@ def choose_target_route(role: str, counts: dict[str, int], situation: str) -> It
 
     # 3) 对面物理爆发多：脆皮/战士优先保命装
     if physical >= 3 and role in ("assassin", "adc", "physical", "mage"):
-        return ROUTES["真*无双刃盾"] if (role == "tank" or (role == "adc" and situation != "逆风")) else ROUTES["抵挡*红龙鳞甲"]
+        return ROUTES["真*无双刃盾"] if (role == "adc" and situation != "逆风") else ROUTES["抵挡*红龙鳞甲"]
 
     # 4) 按玩家定位
     if role == "support":
@@ -465,17 +475,36 @@ class ItemAdvisor:
         if not build or not build.get("items"):
             return None
         owned = owned_set or set()
-        seq: list[tuple[str, int]] = []
-        for nm in build["items"]:
-            if nm in owned:
-                continue
-            price = ai_kb.item_price(nm)
-            if price:
-                seq.append((nm, int(price)))
+        owned_base = {ai_kb.strip_tier_suffix(x) for x in owned}
+
+        def _priced_items(raw_list: list[str]) -> list[tuple[str, int]]:
+            rows: list[tuple[str, int]] = []
+            for nm in raw_list:
+                base = ai_kb.strip_tier_suffix(nm)
+                if not base or base in owned or base in owned_base:
+                    continue
+                price = ai_kb.item_price(base) or ai_kb.item_price(nm)
+                if price:
+                    rows.append((base, int(price)))
+            return rows
+
+        core_raw = list(build.get("core_items") or build["items"][:6])
+        sit_raw = list(build.get("situational_items") or build["items"][6:])
+        seq = _priced_items(core_raw)
+        sit_seq = _priced_items(sit_raw)
+        # 若主路线 6 件已全部购齐，平滑过渡到备选池
+        if not seq:
+            seq = sit_seq
+            sit_seq = []
         if not seq:
             return None
-        order_map = {n: i for i, (n, _p) in enumerate(seq)}
-        seq, promoted, missing = _apply_counter_order(seq, role, counts, situation)
+
+        # 把备选池中命中的克制装也纳入重排候选，但仅当实际触发克制条件时提前到鞋后第 1 位
+        combined = list(seq) + [x for x in sit_seq if x[0] not in {n for n, _ in seq}]
+        order_map = {n: i for i, (n, _p) in enumerate(combined)}
+        seq_promoted, promoted, missing = _apply_counter_order(combined, role, counts, situation)
+        # 若触发了克制提前，严格采用重排后的顺位；否则只按 6 格主路线顺序推进
+        active_seq = seq_promoted if promoted else seq
         outfit_txt = str(build.get("outfit") or f"{build.get('lane', '')}推荐套")
         reason = f"官方推荐「{outfit_txt}」"
         if promoted:
@@ -483,53 +512,59 @@ class ItemAdvisor:
         if missing:
             reason += "；" + "；".join(missing)
 
-        # 目标选择：买得起的最贵完整装；若更贵的“下一件”只差一点且金币已不少 → 攒钱出它；
-        # 都买不起 → 目标=首件(通常鞋子)，出过渡小件。
-        affordable_rows = [(n, p) for n, p in seq if p <= gold]
-        next_rows = [(n, p) for n, p in seq if p > gold]
-        near_row = None
-        if affordable_rows and gold >= 2500 and next_rows:
-            cand = min(next_rows, key=lambda x: x[1] - gold)
-            if cand[1] - gold <= 1200:
-                near_row = cand
-
-        near_full = False
-        if near_row is not None:
-            tname, tcost = near_row
-            near_full = True
-            buy_name, buy_cost = tname, tcost
-            is_full, affordable = False, False
-            remaining = 0
-            advice_text = f"现在{gold}金，离{tname}只差{tcost - gold}金，攒着直接出！{reason}"
-        elif affordable_rows:
-            tname, tcost = max(affordable_rows, key=lambda x: (x[1], order_map.get(x[0], 0)))
+        # 严格尊重顺位：目标始终是当前优先顺位里的首件未购装备，绝不因另一件更便宜/接近就覆盖防御克制装！
+        tname, tcost = active_seq[0]
+        if gold >= tcost:
             buy_name, buy_cost = tname, tcost
             is_full, affordable = True, True
             remaining = gold - tcost
             extra = f"，还剩{remaining}金" if remaining >= 500 else ""
             advice_text = f"金币{gold}够了，直接出{tname}！{reason}{extra}"
         else:
-            tname, tcost = seq[0]
-            route = ROUTES.get(tname)
-            steps: list[tuple[str, int]] = []
-            if route:
-                steps = [(n, c) for n, c in route.steps if n != tname and c < tcost]
+            # 优先使用 DT26 外置真实合成配件表（如 瞬移*疾电靴 -> 闪耀之石 2150 / 速度之靴 500）
+            recipe_steps = [
+                (cn, cp)
+                for cn, cp in ai_kb.item_components(tname)
+                if cn not in owned and cn not in owned_base and cp < tcost
+            ]
+            steps = recipe_steps
+            if not steps:
+                route = ROUTES.get(tname)
+                if route:
+                    steps = [(n, c) for n, c in route.steps if n != tname and c < tcost and n not in owned_base]
             if not steps:
                 if "靴" in tname:
-                    steps = list(_BOOTS_STEPS)
+                    steps = [(n, c) for n, c in _BOOTS_STEPS if n not in owned_base]
                 else:
-                    steps = list(_TRANSITION_STEPS.get(str(build.get("damage") or ""), _TRANSITION_STEPS[""]))
+                    steps = [
+                        (n, c)
+                        for n, c in _TRANSITION_STEPS.get(str(build.get("damage") or ""), _TRANSITION_STEPS[""])
+                        if n not in owned_base
+                    ]
+            if not steps:
+                steps = [(tname, tcost)]
+
             afford = [(n, c) for n, c in steps if c <= gold]
-            if afford:
+            diff = tcost - gold
+            if diff <= 800 and gold >= 2000:
+                # 距目标整件仅差一点点，直接攒钱合成不浪费格子
+                buy_name, buy_cost = tname, tcost
+                is_full, affordable = False, False
+                remaining = 0
+                advice_text = f"现在{gold}金，离{tname}只差{diff}金，攒着直接出！{reason}"
+            elif afford:
                 buy_name, buy_cost = max(afford, key=lambda x: x[1])
-                is_full, affordable = False, True
+                is_full = buy_name == tname
+                affordable = True
+                remaining = max(0, gold - buy_cost)
+                if is_full:
+                    advice_text = f"金币{gold}够了，直接出{tname}！{reason}"
+                else:
+                    advice_text = f"现在{gold}金，先出{buy_name}过渡，攒够{tcost}再出{tname}！{reason}"
             else:
                 buy_name, buy_cost = min(steps, key=lambda x: x[1])
                 is_full, affordable = False, False
-            remaining = max(0, gold - buy_cost)
-            if affordable:
-                advice_text = f"现在{gold}金，先出{buy_name}过渡，攒够{tcost}再出{tname}！{reason}"
-            else:
+                remaining = 0
                 advice_text = f"现在{gold}金，先攒{buy_cost}出{buy_name}过渡，目标{tname}！{reason}"
 
         enemy_txt = "、".join(enemy_clean[:5]) if enemy_clean else "暂未识别"

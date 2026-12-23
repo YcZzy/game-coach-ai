@@ -103,25 +103,62 @@ class FastLlmClient:
             return ""
         return str((choices[0].get("message") or {}).get("content") or "").strip()
 
-    def phrase_event(self, event: GameEvent, strategy_hint: str = "") -> PersonaOutput:
+    @staticmethod
+    def infer_qa_emotion(question: str, reply: str = "") -> tuple[str, float]:
+        """根据提问与回复语义轻量推断情绪标签，用于驱动桌宠表情与 TTS 语气。"""
+        q = str(question or "")
+        r = str(reply or "")
+        if any(w in q for w in ("连败", "连输", "心态崩", "好难", "打不过", "好累", "打气", "安慰", "好菜", "输惨")):
+            return "comfort", 0.75
+        if any(w in q for w in ("五杀", "四杀", "三杀", "翻盘", "赢了", "牛逼", "太爽", "超神", "爽爆")):
+            return "hyped", 0.85
+        if any(w in q for w in ("快跑", "被抓", "贴脸", "残血", "要死了", "救命")):
+            return "urgent", 0.85
+        if any(w in r for w in ("抱抱", "别气", "稳住心态", "没关系")):
+            return "comfort", 0.7
+        if any(w in r for w in ("太帅", "漂亮", "厉害")):
+            return "hyped", 0.8
+        return "calm", 0.6
+
+    def phrase_event(
+        self,
+        event: GameEvent,
+        strategy_hint: str = "",
+        *,
+        context_summary: str = "",
+        recent_lines: list[str] | None = None,
+        persona_notes: dict[str, str] | None = None,
+    ) -> PersonaOutput:
         """为事件生成播报文本。P0 紧急事件永远优先走零延迟模板/预录缓存。"""
         base_output = self.persona_manager.render_template(event)
         if event.priority == EventPriority.P0_EMERGENCY or not self.enabled:
             return base_output
 
         profile = self.persona_manager.current
+        recent = [str(x).strip() for x in (recent_lines or []) if str(x).strip()][-5:]
+        recent_txt = " / ".join(recent) if recent else "无"
+        notes_txt = ""
+        if persona_notes:
+            bits = [f"{k}:{v}" for k, v in list(persona_notes.items())[:4] if v]
+            if bits:
+                notes_txt = f"玩家偏好：{'；'.join(bits)}\n"
+        ctx_line = f"当前局势：{context_summary}\n" if context_summary else ""
         user_prompt = (
             f"游戏：《梦三国 2》娱乐模式\n"
+            f"{ctx_line}"
+            f"{notes_txt}"
             f"事件：{event.event}\n"
             f"结构化数据：{event.data}\n"
             f"参考攻略：{strategy_hint or '无'}\n"
+            f"近期已播报（避免重复开头和句式）：{recent_txt}\n"
             "硬性约束：\n"
             "1. 你是旁观语音教练/陪玩，不是游戏里操作队友英雄的玩家，严禁说“等我控住/我来开团/我先手”。\n"
-            "2. 严格依据“结构化数据”和“参考攻略”，严禁编造具体时间、位置（如塔下/野区/草丛）或更换装备/英雄/BOSS名称；若数据中有装备名、金币或倒计时，必须原样保留关键名。\n"
-            "3. 用自然口语说一句短提醒（15-35字，尽量不机械照抄），直接输出播报文本，不要解释、不要加引号。"
+            "2. 严格依据“结构化数据”“当前局势”和“参考攻略”，严禁编造具体时间、位置（如塔下/野区/草丛）或更换装备/英雄/BOSS名称；若数据中有装备名、金币或倒计时，必须原样保留关键名。\n"
+            "3. 若玩家偏好中有“称呼”，可以偶尔自然叫一下；避免复读近期已播报句式。\n"
+            "4. 用自然口语说一句短提醒（15-35字，尽量不机械照抄），直接输出播报文本，不要解释、不要加引号。"
         )
         try:
-            content = self._chat_completion(profile.system_prompt, user_prompt, max_tokens=72, temperature=0.48)
+            content = self._chat_completion(profile.system_prompt, user_prompt, max_tokens=72, temperature=0.52)
             if content and self._event_grounding_ok(event, content):
                 with self._lock:
                     self.call_count += 1
@@ -160,10 +197,11 @@ class FastLlmClient:
                     "companion": "先稳稳发育看好小地图呀，有危险我会马上喊你哒~",
                 }.get(profile.id, fallback_text)
 
+        emotion, intensity = self.infer_qa_emotion(question, fallback_text)
         output = PersonaOutput(
             text=fallback_text,
-            emotion="calm",
-            intensity=0.6,
+            emotion=emotion,
+            intensity=intensity,
             priority=EventPriority.P2_ADVICE,
             source_event="user_question",
             used_llm=False,
@@ -213,6 +251,7 @@ class FastLlmClient:
                     self.call_count += 1
                     self._history.append((question, content))
                 output.text = content
+                output.emotion, output.intensity = self.infer_qa_emotion(question, content)
                 output.used_llm = True
         except Exception:
             pass

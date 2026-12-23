@@ -257,6 +257,80 @@ def detect_enemy_markers(frame: Any, region: dict[str, float]) -> list[tuple[flo
     return [(m.x, m.y) for m in detect_enemy_details(frame, region, identify_heroes=False)]
 
 
+def detect_green_ally_rings(frame: Any, region: dict[str, float]) -> list[tuple[float, float]]:
+    """检测小地图上的绿色友方圆环（返回归一化坐标列表），用于区分玩家本体与队友人数。"""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return []
+    crop = _minimap_crop(frame, region)
+    if crop is None or getattr(crop, "size", 0) == 0:
+        return []
+    h, w = crop.shape[:2]
+    if w < 64 or h < 64:
+        return []
+    scale = w / REF_MINIMAP_WIDTH
+    b = crop[:, :, 0].astype(np.int16)
+    g = crop[:, :, 1].astype(np.int16)
+    r = crop[:, :, 2].astype(np.int16)
+    green = ((g > 150) & ((g - r) > 65) & ((g - b) > 55)).astype(np.float32)
+    best, inner = _ring_score_maps(green, scale)
+    ys, xs = np.where(best >= RING_SCORE_THRESHOLD)
+    kept: list[tuple[int, int]] = []
+    nms = NMS_RADIUS_PX * scale
+    if len(xs):
+        for idx in np.argsort(-best[ys, xs]):
+            x, y = int(xs[idx]), int(ys[idx])
+            if float(inner[y, x]) > INNER_RED_MAX:
+                continue
+            if any((x - kx) ** 2 + (y - ky) ** 2 <= nms * nms for kx, ky in kept):
+                continue
+            if _ring_coverage(green, x, y, scale) < MIN_RING_COVERAGE:
+                continue
+            kept.append((x, y))
+    return [(x / w, y / h) for x, y in kept]
+
+
+def resolve_player_and_camera(
+    camera_pos: tuple[float, float] | None,
+    ally_positions: list[tuple[float, float]],
+    prev_player_pos: tuple[float, float] | None = None,
+    *,
+    away_threshold: float = 0.22,
+    max_step: float = 0.28,
+) -> tuple[tuple[float, float] | None, bool, int]:
+    """分离“玩家本体位置”与“镜头白框位置”，检测切屏离开本体状态并统计附近友军数。
+
+    返回: (player_pos, camera_away, allies_near_count)
+    """
+    if not ally_positions:
+        # 无法看到友方圆环时退回使用镜头位置（但无法断定切屏）
+        return camera_pos, False, 0
+
+    player_pos: tuple[float, float] | None = None
+    if prev_player_pos is not None:
+        # 连续帧优先选离上一可信本体最近的绿环（避免切屏时白框突然跳走把本体拉走）
+        nearest = min(ally_positions, key=lambda p: math.hypot(p[0] - prev_player_pos[0], p[1] - prev_player_pos[1]))
+        if math.hypot(nearest[0] - prev_player_pos[0], nearest[1] - prev_player_pos[1]) <= max_step:
+            player_pos = nearest
+    if player_pos is None and camera_pos is not None:
+        player_pos = min(ally_positions, key=lambda p: math.hypot(p[0] - camera_pos[0], p[1] - camera_pos[1]))
+    if player_pos is None:
+        player_pos = ally_positions[0]
+
+    camera_away = False
+    if camera_pos is not None and player_pos is not None:
+        camera_away = math.hypot(camera_pos[0] - player_pos[0], camera_pos[1] - player_pos[1]) > away_threshold
+
+    allies_near = sum(
+        1
+        for p in ally_positions
+        if p != player_pos and math.hypot(p[0] - player_pos[0], p[1] - player_pos[1]) <= 0.28
+    )
+    return player_pos, camera_away, allies_near
+
+
 def detect_player_marker(frame: Any, region: dict[str, float]) -> tuple[float, float] | None:
     """通过小地图上的白色视野框定位玩家，返回框中心归一化坐标。"""
     try:

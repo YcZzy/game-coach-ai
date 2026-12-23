@@ -1,4 +1,8 @@
-"""小地图敌方头像追踪与防 Gank 消失计时器。
+"""小地图敌方头像追踪与防 Gank 消失计时器（早期通用原型，已由 minimap_enemy.py 取代）。
+
+注意：
+- 实机 `M3GuoAdapter` 使用 `adapters/m3guo/minimap_enemy.py` 中的 `MinimapEnemyTracker`；
+- 本模块保留以兼容历史导出与基础单元测试，后续新功能请改 `minimap_enemy.py`。
 
 设计要点：
 1. 纯本地计算，毫秒级延迟、零云端 Token 成本；

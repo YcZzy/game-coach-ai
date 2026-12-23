@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "description": "《梦三国 2》娱乐*三国无双（DT26）高频热门英雄对位/微操/克制锦囊（按版本持续补充）",
+  "heroes": {
+    "董卓": {
+      "lane_vs": "站小兵后面防钩，被拉到别交位移乱跑，留控反打他大招。",
+      "counter_items": ["御魔*青钢枪", "净化*驱魔剑"],
+      "threat_tags": ["hook", "anti_heal", "suppression"]
+    },
+    "于禁": {
+      "lane_vs": "卡 350 距离外拉扯，他 F 聚气阶段尽量打断或集火。",
+      "counter_items": ["御魔*青钢枪", "净化*驱魔剑"],
+      "threat_tags": ["blink_stun", "burst"]
+    },
+    "马超": {
+      "lane_vs": "别吃他紫雷消耗，抓他没御魔的真空期先手秒。",
+      "counter_items": ["御魔*青钢枪", "真*无双刃盾"],
+      "threat_tags": ["burst", "dps"]
+    },
+    "诸葛亮": {
+      "lane_vs": "清线注意站位防七星灯弹射，残血防他全图大招。",
+      "counter_items": ["御魔*青钢枪", "禁魔*噬魂古杖"],
+      "threat_tags": ["global_ult", "magic_burst"]
+    },
+    "梦*祝融": {
+      "lane_vs": "避开业火叠层，抓准她没位移/免控时先手控杀。",
+      "counter_items": ["御魔*青钢枪", "净化*驱魔剑"],
+      "threat_tags": ["dps", "poke"]
+    },
+    "梦*关羽": {
+      "lane_vs": "注意他跳石先手距离，团战分散站位别吃多人控制。",
+      "counter_items": ["御魔*青钢枪", "抵挡*红龙鳞甲"],
+      "threat_tags": ["blink_stun", "roam"]
+    },
+    "黄忠": {
+      "lane_vs": "别跟他硬站撸比射程，绕侧翼突脸逼他开御魔或撤退。",
+      "counter_items": ["真*无双刃盾", "反射*钢刺刃盾"],
+      "threat_tags": ["dps", "long_range"]
+    },
+    "蒲元": {
+      "lane_vs": "前期压他发育节奏，拖到后期务必补反伤甲限制输出。",
+      "counter_items": ["真*无双刃盾", "抵挡*红龙鳞甲"],
+      "threat_tags": ["dps", "snowball"]
+    },
+    "梦*郭嘉": {
+      "lane_vs": "留意他消失游走，别在残血时贪线给收割机会。",
+      "counter_items": ["御魔*青钢枪", "抵挡*红龙鳞甲"],
+      "threat_tags": ["magic_burst", "roam"]
+    },
+    "灵音": {
+      "lane_vs": "防双禁沉默连招，输出位一定要尽早补御魔。",
+      "counter_items": ["御魔*青钢枪", "净化*驱魔剑"],
+      "threat_tags": ["silence", "control"]
+    },
+    "张角": {
+      "lane_vs": "分散站位防团控雷暴，强控窗口务必交御魔。",
+      "counter_items": ["御魔*青钢枪", "禁魔*噬魂古杖"],
+      "threat_tags": ["aoe_stun", "magic_burst"]
+    },
+    "甘宁": {
+      "lane_vs": "注意野区和河道阴影，随身备反隐孔明灯防偷袭。",
+      "counter_items": ["御魔*青钢枪", "抵挡*红龙鳞甲"],
+      "threat_tags": ["invis", "gank"]
+    },
+    "梦*甘宁": {
+      "lane_vs": "对面打野节奏快，河道及时插反隐孔明灯防隐身抓。",
+      "counter_items": ["御魔*青钢枪", "真*无双刃盾"],
+      "threat_tags": ["invis", "gank"]
+    },
+    "吕布": {
+      "lane_vs": "避开他大招核心圈，拉扯输出别扎堆吃满控制。",
+      "counter_items": ["御魔*青钢枪", "真*无双刃盾"],
+      "threat_tags": ["blink_stun", "burst"]
+    },
+    "卞玉儿": {
+      "lane_vs": "防隐身刺杀，240秒后右侧快捷栏记得常备反隐孔明灯。",
+      "counter_items": ["抵挡*红龙鳞甲", "反射*钢刺刃盾"],
+      "threat_tags": ["invis", "assassin"]
+    },
+    "魏延": {
+      "lane_vs": "注意近身眩晕先手，保持安全距离风筝消耗。",
+      "counter_items": ["御魔*青钢枪", "净化*驱魔剑"],
+      "threat_tags": ["blink_stun", "control"]
+    },
+    "司马懿": {
+      "lane_vs": "注意他大招斩杀线，残血别在河道外逗留。",
+      "counter_items": ["抵挡*红龙鳞甲", "御魔*青钢枪"],
+      "threat_tags": ["magic_burst", "execute"]
+    },
+    "小乔": {
+      "lane_vs": "别吃全套消耗爆发，找突进时机贴脸压她站位。",
+      "counter_items": ["御魔*青钢枪", "禁魔*噬魂古杖"],
+      "threat_tags": ["magic_burst", "poke"]
+    },
+    "华佗": {
+      "lane_vs": "团战尽量先切或打断治疗链，对面有奶妈别打拉锯战。",
+      "counter_items": ["禁魔*噬魂古杖"],
+      "threat_tags": ["heal", "support"]
+    },
+    "乐进": {
+      "lane_vs": "别交第一套爆发硬砸他格挡，拉扯等大招吸血结束后反打。",
+      "counter_items": ["破防*碎甲之锥", "真*无双刃盾"],
+      "threat_tags": ["dps", "sustain"]
+    }
+  }
+}

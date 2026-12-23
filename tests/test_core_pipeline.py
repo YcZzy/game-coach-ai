@@ -913,8 +913,9 @@ class TestCorePipeline(unittest.TestCase):
         self.assertTrue(update_match_presence(False, hud_hits=2, hud_age_sec=0.5))
         # 对局中：HUD 新鲜度在宽限期内继续保持对局
         self.assertTrue(update_match_presence(True, hud_hits=10, hud_age_sec=5.5))
-        # 离开对局超过宽限期 → 自动结束对局，停止一切播报
-        self.assertFalse(update_match_presence(True, hud_hits=10, hud_age_sec=6.5))
+        # 离开对局超过宽限期（12s）→ 自动结束对局，停止一切播报
+        self.assertTrue(update_match_presence(True, hud_hits=10, hud_age_sec=10.0))
+        self.assertFalse(update_match_presence(True, hud_hits=10, hud_age_sec=12.5))
         # 下一局重新命中两次后可再次进入对局
         self.assertTrue(update_match_presence(False, hud_hits=2, hud_age_sec=0.1))
 
@@ -1097,9 +1098,9 @@ class TestCorePipeline(unittest.TestCase):
         self.assertEqual(adapter.screen_state, ScreenState.IN_GAME)
         self.assertIn("对局中", screen_label(adapter.screen_state))
 
-        # 离开对局超过宽限期 → 退出对局，界面恢复为未知（等待下一次界面扫描）
+        # 离开对局超过宽限期（12s）→ 退出对局，界面恢复为未知（等待下一次界面扫描）
         adapter._field_ok_ts = {}
-        adapter._hud_ok_ts = _time.time() - 10.0
+        adapter._hud_ok_ts = _time.time() - 13.0
         self.assertFalse(adapter._update_match_state())
         self.assertFalse(adapter.in_match)
 
@@ -1274,7 +1275,7 @@ class TestCorePipeline(unittest.TestCase):
         from adapters.m3guo import ai_kb
 
         az = ItemAdvisor()
-        # 未指定英雄/不在资料库 → 走旧规则兜底：对面法系多金币少 → 抗魔皮甲过渡，目标御魔*青钢枪
+        # 未指定英雄/不在资料库 → 走旧规则兜底：对面法系多金币少 → 按真实配方力量战斧过渡，目标御魔*青钢枪
         low = az.advise(
             gold=900,
             hero="",
@@ -1285,9 +1286,9 @@ class TestCorePipeline(unittest.TestCase):
             match_time_sec=300,
         )
         self.assertEqual(low.target_item, "御魔*青钢枪")
-        self.assertEqual(low.buy_item, "抗魔皮甲")
+        self.assertEqual(low.buy_item, "力量战斧")
         self.assertFalse(low.is_full_item)
-        self.assertTrue(low.affordable)
+        self.assertFalse(low.affordable)
         self.assertIsNone(low.extra.get("source"))
 
         # 资料库分支：蒲元（官方优势路物理套）金币少 → 过渡鞋；金币刚好够首件 → 直接完整装
@@ -1345,8 +1346,11 @@ class TestCorePipeline(unittest.TestCase):
         self.assertEqual(tanky.extra.get("source"), "ai_kb")
         self.assertIn("对面肉盾多", tanky.target_reason)
 
-        # 临近更贵完整装只差一点 → 攒着直接出，不乱买小件
-        near = az.advise(gold=5000, hero="曹操", enemy_heroes=[], kills=2, deaths=0, assists=3, match_time_sec=300)
+        # 已出首件水晶靴后临近下一件落雷神杖(4700)只差 500 金 → 攒着直接出，不乱买小件
+        near = az.advise(
+            gold=4200, hero="曹操", enemy_heroes=[], kills=2, deaths=0, assists=3,
+            match_time_sec=300, owned_items=["水晶靴"],
+        )
         self.assertFalse(near.is_full_item)
         self.assertFalse(near.affordable)
         self.assertEqual(near.buy_item, near.target_item)
@@ -1423,7 +1427,7 @@ class TestCorePipeline(unittest.TestCase):
             [],
         )
 
-        # 金币攒够完整装备：farm_item_ready 升级为具体完整装建议
+        # 金币攒够且未买首件：严格按推荐顺位提示先出首件完整装（水晶靴）
         s2 = GameStateSnapshot(
             game="m3guo",
             timestamp=12.0,
@@ -1437,10 +1441,10 @@ class TestCorePipeline(unittest.TestCase):
         ev2 = [e for e in engine.evaluate(s2) if e.event == "farm_item_ready"]
         self.assertEqual(len(ev2), 1)
         self.assertTrue(ev2[0].data["is_full_item"])
-        self.assertIn("直接出赤红*不屈巨枪", ev2[0].data["advice_text"])
+        self.assertIn("直接出水晶靴", ev2[0].data["advice_text"])
         # 人设模板可用 advice_text 渲染
         pm = PersonaManager(default_persona="bro")
-        self.assertIn("直接出赤红*不屈巨枪", pm.render_template(ev2[0]).text)
+        self.assertIn("直接出水晶靴", pm.render_template(ev2[0]).text)
 
     def test_adapter_enemy_heroes_and_live_state_summary(self) -> None:
         from adapters.m3guo.adapter import M3GuoAdapter
@@ -1456,12 +1460,12 @@ class TestCorePipeline(unittest.TestCase):
         adapter._in_match = True
         adv = adapter.item_advice()
         self.assertEqual(adv.extra.get("source"), "ai_kb")
-        self.assertEqual(adv.target_item, "赤红*不屈巨枪")
+        self.assertEqual(adv.target_item, "水晶靴")
         self.assertTrue(adv.is_full_item)
         summary = _live_state_summary(adapter, "玩家历史：0 场")
         self.assertIn("对面已识别英雄：诸葛亮、司马懿", summary)
         self.assertIn("出装建议", summary)
-        self.assertIn("赤红*不屈巨枪", summary)
+        self.assertIn("水晶靴", summary)
         self.assertIn("英雄资料（官方AI资料库）", summary)
         self.assertIn("加点顺序", summary)
         adapter.reset()
@@ -1515,9 +1519,12 @@ class TestCorePipeline(unittest.TestCase):
             self.assertIn("金币", item_hits[0])
             self.assertNotIn("pUI/", item_hits[0])
 
-            map_hits = kb.search_query("m3guo", "英霸官渡有什么改动", limit=2)
-            self.assertGreaterEqual(len(map_hits), 1)
-            self.assertIn("英霸官渡", map_hits[0])
+            # 默认 dt26 模式不得混入英霸官渡/军团出征；显式 mode="other" 时仍可检索
+            dt26_hits = kb.search_query("m3guo", "英霸官渡有什么改动", limit=2, mode="dt26")
+            self.assertFalse(any("英霸官渡" in h for h in dt26_hits))
+            other_hits = kb.search_query("m3guo", "英霸官渡有什么改动", limit=2, mode="other")
+            self.assertGreaterEqual(len(other_hits), 1)
+            self.assertIn("英霸官渡", other_hits[0])
         finally:
             kb.close()
 
@@ -2210,6 +2217,486 @@ class TestCorePipeline(unittest.TestCase):
             self.assertNotIn("secret-should-not-leak", report)
             self.assertIn("firstperson_2560x1440", report)
             self.assertIn("缺少配置段", report)
+
+    def test_decision_logger_sanitizes_and_rotates(self) -> None:
+        import json
+        from pathlib import Path
+        import tempfile
+        from core.decision_log import DecisionLogger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            # 预置旧文件验证滚动保留
+            for d in ("20260101", "20260102", "20260103"):
+                (log_dir / f"decisions_{d}.jsonl").write_text("{}\n", encoding="utf-8")
+            logger = DecisionLogger(log_dir, max_files=2)
+            logger.log(
+                "gank_warning",
+                priority=0,
+                accepted=True,
+                reason="accepted",
+                latency_ms=4.2,
+                meta={"api_key": "sk-secret", "enemy": "赵统"},
+            )
+            files = sorted(log_dir.glob("decisions_*.jsonl"))
+            self.assertEqual(len(files), 2)
+            latest = files[-1].read_text(encoding="utf-8").strip()
+            obj = json.loads(latest)
+            self.assertEqual(obj["meta"]["api_key"], "***")
+            self.assertEqual(obj["meta"]["enemy"], "赵统")
+
+    def test_soft_quiet_mode_keeps_p0_only(self) -> None:
+        from core.voice_commands import CoachControlState, parse_voice_command
+
+        cmd = parse_voice_command("安静一下")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.kind, "quiet")
+
+        state = CoachControlState()
+        state.quiet_for(60.0, now=100.0)
+        self.assertTrue(state.is_quiet(now=120.0))
+        self.assertTrue(state.should_speak(EventPriority.P0_EMERGENCY, now=120.0))
+        self.assertFalse(state.should_speak(EventPriority.P1_OBJECTIVE, now=120.0))
+        self.assertFalse(state.should_speak(EventPriority.P3_EMOTION, now=120.0))
+        state.unmute()
+        self.assertFalse(state.is_quiet(now=120.0))
+        self.assertTrue(state.should_speak(EventPriority.P2_ADVICE, now=120.0))
+
+    def test_rules_context_denoising_advantage_and_base_safe(self) -> None:
+        engine = M3GuoRuleEngine({"gank_missing_sec": 8.0, "gank_missing_early_sec": 12.0})
+        # 1) 己方基地安全区内抑制消失抓人误报
+        s_safe = GameStateSnapshot(
+            game="m3guo", timestamp=400, match_time_sec=400, phase=GamePhase.IN_GAME,
+            is_overextended=True, missing_enemies={"司马懿": 15.0},
+            raw_meta={"near_ally_base": True},
+        )
+        ev_safe = engine.evaluate(s_safe)
+        self.assertFalse(any(e.event == "gank_warning" for e in ev_safe))
+        # 2) 前期 (<6m) 使用 gank_missing_early_sec
+        s_early = GameStateSnapshot(
+            game="m3guo", timestamp=401, match_time_sec=200, phase=GamePhase.IN_GAME,
+            is_overextended=True, missing_enemies={"司马懿": 10.0},
+        )
+        ev_early = engine.evaluate(s_early)
+        self.assertFalse(any(e.event == "gank_warning" for e in ev_early))
+        # 3) 大优势残局（enemies_alive<=2）hp=0.18 不应误喊残血撤退
+        s_adv = GameStateSnapshot(
+            game="m3guo", timestamp=500, match_time_sec=500, phase=GamePhase.IN_GAME,
+            hp_ratio=0.18, enemies_alive=2,
+        )
+        ev_adv = engine.evaluate(s_adv)
+        self.assertFalse(any(e.event == "low_hp_retreat" for e in ev_adv))
+        # 低于 chase 阈值 (0.12) 仍会告警
+        s_crit = GameStateSnapshot(
+            game="m3guo", timestamp=501, match_time_sec=501, phase=GamePhase.IN_GAME,
+            hp_ratio=0.09, enemies_alive=2,
+        )
+        ev_crit = engine.evaluate(s_crit)
+        self.assertTrue(any(e.event == "low_hp_retreat" for e in ev_crit))
+
+    def test_item_bar_adapter_reload_and_draft_aspect(self) -> None:
+        from adapters.m3guo.adapter import M3GuoAdapter
+        from adapters.m3guo.hero_select import compute_layout_transform
+        from adapters.m3guo.item_bar import ItemBarTracker, parse_item_ocr_names, slot_regions_from_bar
+
+        slots = slot_regions_from_bar({"x": 0.6, "y": 0.88, "w": 0.12, "h": 0.10})
+        self.assertEqual(len(slots), 6)
+        found = parse_item_ocr_names("已获得 抵挡*红龙鳞甲 与 青钢枪", known_items={"抵挡*红龙鳞甲", "御魔*青钢枪"})
+        self.assertIn("抵挡*红龙鳞甲", found)
+        self.assertIn("御魔*青钢枪", found)
+        tracker = ItemBarTracker()
+        self.assertEqual(tracker.detect(None, {}), [])
+
+        adapter = M3GuoAdapter(roi_profile="default")
+        self.assertEqual(adapter.sync_owned_items(["跳石", "瞬移*疾电靴"]), 1)
+        adapter.reload_roi_profile({"clock": {"x": 0.1, "y": 0.1, "w": 0.1, "h": 0.1}})
+        self.assertIn("clock", adapter.regions)
+        self.assertNotIn("minimap", adapter.regions)
+
+        # 非 16:9 等比居中映射
+        sx, sy, ox, oy = compute_layout_transform(3440, 1440)
+        self.assertAlmostEqual(sx, sy, places=3)
+        self.assertGreater(ox, 0.0)
+        self.assertEqual(oy, 0.0)
+        sx2, sy2, ox2, oy2 = compute_layout_transform(1920, 1200)
+        self.assertAlmostEqual(sx2, sy2, places=3)
+        self.assertEqual(ox2, 0.0)
+        self.assertGreater(oy2, 0.0)
+
+    def test_lifecycle_lines_and_dashboard_html(self) -> None:
+        from pathlib import Path
+        import tempfile
+        from brain.match_summary import build_lifecycle_line, render_dashboard_html, save_dashboard
+
+        m1 = build_post_game_summary("bro", "关羽", 8, 2, 5, 3, 1, result="win", deaths_after_warning=0)[0]
+        m2 = build_post_game_summary("bro", "赵云", 4, 5, 6, 2, 1, result="loss", deaths_after_warning=1)[0]
+        open_line = build_lifecycle_line("match_start", persona_id="bro", recent_matches=[m1, m2], win_streak=3)
+        self.assertIsNotNone(open_line)
+        self.assertIn("3 连胜", open_line.text)
+        bye_line = build_lifecycle_line("lobby_return", persona_id="coach")
+        self.assertIsNotNone(bye_line)
+
+        html_doc = render_dashboard_html(
+            [m1, m2],
+            persona_name="开黑老哥",
+            affinity={"matches": 2, "chats": 5, "highlights": 1},
+        )
+        self.assertIn("50%", html_doc)
+        self.assertIn("<svg", html_doc)
+        self.assertIn("80%", html_doc)  # 防抓躲避率 1 - 1/5 = 80%
+        with tempfile.TemporaryDirectory() as tmp:
+            p = save_dashboard([m1, m2], Path(tmp) / "dashboard.html")
+            self.assertTrue(p.exists())
+
+    def test_replay_evaluator_metrics(self) -> None:
+        from tools.replay_tester import evaluate_predictions
+
+        events = [
+            {"ts": 205.0, "event": "gank_warning"},
+            {"ts": 400.0, "event": "gank_danger_near"},  # 误报
+        ]
+        truth = {
+            "gank_windows": [{"start": 210.0, "end": 235.0}],
+            "final_kda": [5, 3, 7],
+            "result": "win",
+        }
+        rep = evaluate_predictions(
+            events, truth,
+            frame_latencies_ms=[10.0, 20.0, 30.0, 100.0],
+            observed_kda=(5, 3, 7),
+            observed_result="win",
+        )
+        self.assertAlmostEqual(rep["gank_precision"], 0.5, places=3)
+        self.assertAlmostEqual(rep["gank_recall"], 1.0, places=3)
+        self.assertEqual(rep["gank_avg_lead_sec"], 30.0)
+        self.assertTrue(rep["kda_exact_match"])
+        self.assertTrue(rep["result_exact_match"])
+        self.assertGreaterEqual(rep["latency_p95_ms"], rep["latency_p50_ms"])
+
+    def test_config_migration_settings_ui_and_bundle_spec(self) -> None:
+        from pathlib import Path
+        import tempfile
+        from core.config import load_config, save_config_updates
+        from core.settings_ui import build_updates_from_payload, render_settings_page
+        from tools.build_windows_bundle import write_spec
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.yaml"
+            cfg_path.write_text('persona: "coach"\nllm:\n  api_key: "sk-hidden-value"\n', encoding="utf-8")
+            updates = build_updates_from_payload({
+                "persona": "companion",
+                "roi_profile": "firstperson_2560x1440",
+                "p0_mode": "hybrid",
+                "trigger_mode": "ptt",
+                "ptt_key": "f8",
+                "auto_calibrate": True,
+                "local_pet": True,
+                "api_key": "",
+            })
+            save_config_updates(cfg_path, updates)
+            loaded = load_config(cfg_path)
+            self.assertEqual(loaded.persona, "companion")
+            self.assertEqual(loaded.vision["roi_profile"], "firstperson_2560x1440")
+            self.assertTrue(loaded.vision["auto_calibrate"])
+            self.assertEqual(loaded.tts["p0_mode"], "hybrid")
+            self.assertEqual(loaded.llm["api_key"], "sk-hidden-value")  # 留空保留原有 Key
+            page = render_settings_page(cfg_path)
+            self.assertNotIn("sk-hidden-value", page)
+            self.assertIn("Game Coach AI · 本地设置向导", page)
+
+            spec = write_spec(Path(tmp) / "game_coach.spec")
+            self.assertIn("uac_admin=True", spec.read_text(encoding="utf-8"))
+
+    def test_main_live_imports_event_priority(self) -> None:
+        import ast
+        from pathlib import Path
+
+        src = Path("main.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        imports = {
+            a.asname or a.name
+            for n in ast.walk(tree)
+            if isinstance(n, (ast.Import, ast.ImportFrom))
+            for a in n.names
+        }
+        self.assertIn("EventPriority", imports)
+        self.assertIn("enable_dpi_awareness", imports)
+
+    def test_adapter_needs_slow_ocr_soon_respects_item_bar_key(self) -> None:
+        import time
+        from adapters.m3guo.adapter import M3GuoAdapter
+
+        ad = M3GuoAdapter()
+        ad._in_match = True
+        ad.regions = {
+            "minimap": {"x": 0.0, "y": 0.7, "w": 0.2, "h": 0.3},
+            "hp_bar": {"x": 0.3, "y": 0.9, "w": 0.2, "h": 0.03},
+            "item_bar": {"x": 0.5, "y": 0.9, "w": 0.15, "h": 0.08},
+        }
+        ad._next_due = {"_item_bar": time.monotonic() + 10.0}
+        self.assertFalse(ad.needs_slow_ocr_soon())
+        ad._next_due = {"_item_bar": time.monotonic() - 1.0}
+        self.assertTrue(ad.needs_slow_ocr_soon())
+
+    def test_rag_slang_expansion_recall(self) -> None:
+        from brain.rag_sqlite import StrategyKnowledgeBase, expand_slang_terms
+
+        terms = expand_slang_terms("对面控多咋办")
+        self.assertIn("御魔", terms)
+        kb = StrategyKnowledgeBase(":memory:")
+        try:
+            hits = kb.search_query("m3guo", "对面控多咋办")
+            self.assertTrue(any("御魔" in h or "红甲" in h for h in hits))
+            armor_hits = kb.search_query("m3guo", "这把刮痧打不动肉")
+            self.assertTrue(any("碎甲之锥" in h or "刃盾" in h or "出装" in h for h in armor_hits))
+        finally:
+            kb.close()
+
+    def test_tts_wait_until_idle_and_non_interrupt_param(self) -> None:
+        import time
+        from voice.tts_client import TtsClient
+
+        tts = TtsClient(backend="console", play_audio=False)
+        self.assertTrue(tts.wait_until_idle(timeout_sec=0.1))
+        tts.play_audio = True
+        tts._speaking_until = time.monotonic() + 0.06
+        self.assertTrue(tts.wait_until_idle(timeout_sec=0.5))
+        self.assertFalse(tts.is_speaking())
+
+    def test_perf_dpi_and_diagnostics_dashboard(self) -> None:
+        from brain.match_summary import compute_player_diagnostics, render_dashboard_html
+        from brain.memory_store import MatchRecord
+        from core.perf import enable_dpi_awareness, trim_process_memory
+
+        self.assertIsInstance(enable_dpi_awareness(), bool)
+        self.assertIsInstance(trim_process_memory(empty_working_set=False), int)
+
+        matches = [
+            MatchRecord(hero="关羽", kills=5, deaths=6, assists=4, result="loss", gank_warnings=4, summary="", deaths_after_warning=2, boss_timers_used=0),
+            MatchRecord(hero="关羽", kills=8, deaths=3, assists=7, result="win", gank_warnings=2, summary="", deaths_after_warning=1, boss_timers_used=0),
+        ]
+        diag = compute_player_diagnostics(matches)
+        self.assertEqual(diag["games"], 2)
+        self.assertAlmostEqual(float(diag["warn_death_rate"]), 0.5, places=2)
+        self.assertIn("50%", str(diag["diagnosis"]))
+        html_out = render_dashboard_html(matches)
+        self.assertIn("私教诊断：", html_out)
+        self.assertIn("50%", html_out)
+
+    def test_star_hero_ocr_resolution(self) -> None:
+        from adapters.m3guo import ai_kb
+
+        kb = ai_kb.load_ai_kb()
+        star_heroes = [n for n in (kb.get("heroes") or {}) if "*" in n]
+        self.assertGreaterEqual(len(star_heroes), 20)
+        for name in star_heroes:
+            no_star = name.replace("*", "")
+            self.assertEqual(ai_kb.resolve_hero_name(no_star), name)
+            self.assertIsNotNone(ai_kb.get_hero(no_star))
+        self.assertEqual(ai_kb.resolve_hero_name("梦＊关羽"), "梦*关羽")
+        self.assertEqual(ai_kb.resolve_hero_name("墨子"), "墨家传人")
+        self.assertEqual(ai_kb.resolve_hero_name("左慈"), "左辞")
+
+    def test_item_advisor_respects_counter_order_and_recipes(self) -> None:
+        from adapters.m3guo import ai_kb
+        from adapters.m3guo.item_advisor import ROUTES, ItemAdvisor
+
+        # 单一价格源校验：ROUTES 所有核心装备及台阶必须与 ai_kb.items 一致
+        items = ai_kb.load_ai_kb().get("items") or {}
+        for rname, route in ROUTES.items():
+            self.assertIn(rname, items, f"ROUTES 缺少装备: {rname}")
+            self.assertEqual(int(items[rname]["price"]), route.cost, f"{rname} 价格漂移")
+            for sname, scost in route.steps:
+                self.assertIn(sname, items, f"台阶缺少装备: {sname}")
+                self.assertEqual(int(items[sname]["price"]), scost, f"{sname} 价格漂移")
+
+        # 红甲别名一致性
+        self.assertEqual(ai_kb.get_item("红甲")[0], "抵挡*红龙鳞甲")
+        self.assertEqual(ai_kb.get_item("不屈巨枪")[0], "赤红*不屈巨枪")
+
+        az = ItemAdvisor()
+        # 关羽 2200 金目标瞬移*疾电靴(3200) -> 走真实配方推荐闪耀之石(2150)而非速度之靴(500)
+        gy = az.advise(gold=2200, hero="关羽", enemy_heroes=["司马懿", "诸葛亮"], kills=2, match_time_sec=240)
+        self.assertEqual(gy.target_item, "瞬移*疾电靴")
+        self.assertEqual(gy.buy_item, "闪耀之石")
+
+        # 华佗(辅助) 对阵 3 物理 3800 金 -> 绝不能在“先补护甲”提示下推落雷神杖
+        ht = az.advise(
+            gold=3800,
+            hero="华佗",
+            enemy_heroes=["于禁", "马超", "黄忠"],
+            deaths=2,
+            assists=5,
+            match_time_sec=480,
+            owned_items=["瞬移*疾电靴"],
+        )
+        self.assertNotEqual(ht.buy_item, "落雷神杖")
+        self.assertNotEqual(ht.target_item, "落雷神杖")
+
+        # select_build 必须拆分出 <=6 格且无 .3 后缀的主路线
+        b = ai_kb.select_build("于禁", role="tank")
+        self.assertIsNotNone(b)
+        self.assertLessEqual(len(b["core_items"]), 6)
+        self.assertFalse(any(".3" in x for x in b["core_items"]))
+
+    def test_tts_sanitizer_and_qa_emotion(self) -> None:
+        from voice.text_sanitizer import sanitize_for_tts
+
+        self.assertEqual(sanitize_for_tts("推荐出禁魔*噬魂古杖.3！"), "推荐出禁魔噬魂古杖三级！")
+        self.assertEqual(sanitize_for_tts("瞬移*疾电靴 3.5 秒"), "瞬移疾电靴 3.5 秒")
+        self.assertEqual(sanitize_for_tts("梦*关羽"), "梦关羽")
+
+        pm = PersonaManager(default_persona="companion")
+        llm = FastLlmClient({"enabled": False}, pm)
+        emo, _ = llm.infer_qa_emotion("我连败了心态崩了")
+        self.assertEqual(emo, "comfort")
+        emo2, _ = llm.infer_qa_emotion("刚刚五杀爽爆了")
+        self.assertEqual(emo2, "hyped")
+        out = llm.answer_question("我连败了心态崩了")
+        self.assertEqual(out.emotion, "comfort")
+
+    def test_event_kb_query_and_dt26_rag_guides(self) -> None:
+        from core.command_router import event_kb_query
+
+        self.assertIn("推塔", event_kb_query("push_tower_window"))
+        self.assertIn("于禁", event_kb_query("lane_opening_tip", "于禁"))
+        kb = StrategyKnowledgeBase()
+        try:
+            rev = kb.search_query("m3guo", "逆风怎么翻盘", limit=2)
+            self.assertGreaterEqual(len(rev), 1)
+            self.assertIn("逆风", rev[0])
+            newbie = kb.search_query("m3guo", "我是新手玩什么英雄", limit=2)
+            self.assertGreaterEqual(len(newbie), 1)
+            self.assertFalse(any("军团出征" in h for h in newbie))
+            bear = kb.search_query("m3guo", "现在是几分钟刷熊王", limit=2)
+            self.assertTrue(any("5 分钟" in h or "12:30" in h for h in bear))
+            start = kb.search_query("m3guo", "开局买什么装备", limit=2)
+            self.assertTrue(any("出门装" in h or "生命瓶" in h for h in start))
+        finally:
+            kb.close()
+
+    def test_timeline_buffer_and_death_autopsy(self) -> None:
+        from core.timeline_buffer import TimelineBuffer
+
+        tb = TimelineBuffer(max_sec=60.0)
+        tb.record_snapshot(ts=10.0, match_time_sec=300, hp_ratio=0.9, gold=3450, kda=(1, 0, 0), enemies_near=["董卓"], allies_near=0, camera_away=True)
+        tb.record_event("gank_danger_near", detail="董卓", ts=11.0, match_time_sec=301, hp_ratio=0.6, gold=3450, kda=(1, 0, 0), enemies_near=["董卓"], allies_near=0, camera_away=True)
+        tb.record_event("player_death", detail="", ts=15.0, match_time_sec=305, hp_ratio=0.0, gold=3450, kda=(1, 1, 0), enemies_near=["董卓"], allies_near=0, camera_away=True)
+        autopsy = tb.last_death
+        self.assertIsNotNone(autopsy)
+        self.assertTrue(autopsy.camera_away)
+        self.assertTrue(autopsy.had_warning)
+        self.assertIn("切屏", autopsy.summary)
+        self.assertIn("董卓", autopsy.summary)
+        self.assertIn("3450", autopsy.summary)
+
+    def test_camera_away_and_ally_count_resolution(self) -> None:
+        from adapters.m3guo.minimap_enemy import resolve_player_and_camera
+
+        pos, away, allies = resolve_player_and_camera(
+            camera_pos=(0.8, 0.2),
+            ally_positions=[(0.2, 0.8), (0.25, 0.78)],
+            prev_player_pos=(0.19, 0.81),
+        )
+        self.assertEqual(pos, (0.2, 0.8))
+        self.assertTrue(away)
+        self.assertEqual(allies, 1)
+
+    def test_rules_new_events_and_combat_silence(self) -> None:
+        engine = M3GuoRuleEngine({"mode": "entertainment"})
+        # 初始帧建基线（精元提醒窗口前）
+        engine.evaluate(GameStateSnapshot(game="m3guo", timestamp=1.0, match_time_sec=80, phase=GamePhase.IN_GAME, player_hero="关羽", hp_ratio=1.0, gold=1000))
+        # 精元提醒
+        ev_rune = engine.evaluate(GameStateSnapshot(game="m3guo", timestamp=2.0, match_time_sec=105, phase=GamePhase.IN_GAME, player_hero="关羽", hp_ratio=1.0, gold=1000))
+        self.assertTrue(any(e.event == "rune_upcoming" for e in ev_rune))
+        # 助攻连跳夸赞
+        ev_ast = engine.evaluate(GameStateSnapshot(game="m3guo", timestamp=10.0, match_time_sec=250, phase=GamePhase.IN_GAME, player_hero="关羽", hp_ratio=0.95, gold=1500, assists=2, enemy_heroes=["甘宁"]))
+        self.assertTrue(any(e.event == "assist_cheer" for e in ev_ast))
+        self.assertTrue(any(e.event == "enemy_invisible_ward_tip" for e in ev_ast))
+        # 激战态检测
+        engine.evaluate(GameStateSnapshot(game="m3guo", timestamp=11.0, match_time_sec=251, phase=GamePhase.IN_GAME, player_hero="关羽", hp_ratio=0.60, gold=1500))
+        self.assertTrue(engine.in_combat)
+        # 15m 采矿翻倍
+        ev_ms = engine.evaluate(GameStateSnapshot(game="m3guo", timestamp=20.0, match_time_sec=905, phase=GamePhase.IN_GAME, player_hero="关羽", hp_ratio=0.95, gold=3000))
+        self.assertTrue(any(e.event == "economy_milestone" for e in ev_ms))
+
+    def test_intent_router_and_bm25(self) -> None:
+        from brain.bm25 import Bm25Index
+        from brain.intent_router import (
+            INTENT_DEATH_AUTOPSY,
+            INTENT_EMOTIONAL,
+            INTENT_ITEM_BUILD,
+            INTENT_MAP_TIMING,
+            classify_user_intent,
+        )
+
+        self.assertEqual(classify_user_intent("我刚才为什么死了").intent, INTENT_DEATH_AUTOPSY)
+        self.assertEqual(classify_user_intent("连败心态崩了").intent, INTENT_EMOTIONAL)
+        self.assertEqual(classify_user_intent("现在几分钟刷熊王").intent, INTENT_MAP_TIMING)
+        self.assertEqual(classify_user_intent("出跳石还是红甲").intent, INTENT_ITEM_BUILD)
+
+        idx = Bm25Index()
+        idx.build([
+            ("逆风", "翻盘 守塔", "逆风局先停止单带，守高地补保命装"),
+            ("对线", "补刀 抢2", "开局抢2级打技能差"),
+        ])
+        res = idx.search("逆风怎么翻盘", limit=1)
+        self.assertEqual(len(res), 1)
+        self.assertIn("守高地", res[0][2])
+
+    def test_profile_extractor_story_events_micro_hud_and_ban(self) -> None:
+        from adapters.m3guo import ai_kb
+        from brain.match_summary import build_lifecycle_line
+        from brain.memory_store import MemoryStore
+        from brain.profile_extractor import extract_player_notes
+        from ui_bridge.micro_hud import MicroHudModel
+
+        notes = extract_player_notes("以后叫我阿杰，我主玩马超，最近连败心态崩了")
+        self.assertEqual(notes.get("称呼"), "阿杰")
+        self.assertEqual(notes.get("主玩英雄"), "马超")
+        self.assertIn("近期心态", notes)
+
+        line = build_lifecycle_line("match_start", persona_id="bro", persona_notes={"称呼": "阿杰", "next_goal": "少单带"})
+        self.assertIsNotNone(line)
+        self.assertIn("阿杰", line.text)
+        self.assertIn("少单带", line.text)
+
+        mem = MemoryStore(":memory:")
+        try:
+            mem.record_story_event("bro", "关羽", "comeback", "连死后反杀翻盘", "hyped")
+            stories = mem.recent_story_events(limit=3, persona_id="bro")
+            self.assertEqual(len(stories), 1)
+            self.assertIn("反杀", str(stories[0]["summary"]))
+        finally:
+            mem.close()
+
+        hud = MicroHudModel()
+        hud.handle("window_mode", {"mode": "in_game_minimal"})
+        self.assertTrue(hud.state.visible)
+        hud.handle("speak", {"source_event": "item_advice", "text": "先出闪耀之石"})
+        self.assertIn("闪耀之石", hud.state.compact_line())
+
+        bans = ai_kb.recommend_ban_picks(preferred_heroes=["于禁"], top_n=3)
+        self.assertGreaterEqual(len(bans), 1)
+        self.assertNotIn("于禁", bans)
+
+    def test_wav_concat_hotkeys_and_updater_validation(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from core.hotkeys import GlobalHotkeyManager
+        from core.updater import apply_manifest_updates
+        from voice.tts_client import concat_wav_segments, ensure_alert_chime
+
+        with tempfile.TemporaryDirectory() as td:
+            p1 = ensure_alert_chime(Path(td) / "a.wav")
+            p2 = ensure_alert_chime(Path(td) / "b.wav")
+            raw = concat_wav_segments([p1, p2], out_path=Path(td) / "out.wav")
+            self.assertIsNotNone(raw)
+            self.assertTrue((Path(td) / "out.wav").exists())
+            self.assertEqual(apply_manifest_updates({"files": {"bad.json": {"sha256": "00", "url": "https://x"}}}, root=td), [])
+
+        mgr = GlobalHotkeyManager(enabled=False)
+        self.assertFalse(mgr.start())
 
 
 if __name__ == "__main__":

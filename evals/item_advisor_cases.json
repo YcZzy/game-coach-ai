@@ -1,0 +1,9 @@
+{
+  "description": "DT26 出装建议黄金回归用例",
+  "cases": [
+    {"name": "关羽2200金合成闪耀之石", "gold": 2200, "hero": "关羽", "enemies": ["司马懿", "诸葛亮"], "kills": 2, "deaths": 0, "assists": 1, "time": 240, "owned": [], "expect_target": "瞬移*疾电靴", "expect_buy": "闪耀之石"},
+    {"name": "华佗辅助防物理不推落雷", "gold": 3800, "hero": "华佗", "enemies": ["于禁", "马超", "黄忠"], "kills": 0, "deaths": 2, "assists": 5, "time": 480, "owned": ["瞬移*疾电靴"], "forbid_buy": "落雷神杖"},
+    {"name": "梦关羽无星号识别走官方资料库", "gold": 1200, "hero": "梦关羽", "enemies": ["董卓"], "kills": 0, "deaths": 0, "assists": 0, "time": 180, "owned": [], "expect_source": "ai_kb"},
+    {"name": "曹操买鞋后差500金攒落雷", "gold": 4200, "hero": "曹操", "enemies": [], "kills": 2, "deaths": 0, "assists": 3, "time": 300, "owned": ["水晶靴"], "expect_buy": "落雷神杖", "expect_affordable": false}
+  ]
+}

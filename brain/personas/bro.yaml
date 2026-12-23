@@ -84,3 +84,16 @@ templates:
     - "稳住稳住，谁没个逆风时候，先苟住发育等关键装！"
     - "听哥一句，咱不急着接团，跟着队友收线刷钱就能翻！"
     - "没事儿兄弟，放平心态先保命，拖到后期一样能打回来。"
+  rune_upcoming:
+    - "还有 {remain_sec} 秒刷河道精元了，清完线顺手去控一个！"
+    - "精元快出啦（剩 {remain_sec} 秒），提前占下河道位置。"
+  enemy_invisible_ward_tip:
+    - "对面有 {enemies} 能隐身，右侧快捷栏备个反隐孔明灯稳一手！"
+  economy_milestone:
+    - "到点了兄弟，{label}，记得提醒队友把节奏跟上！"
+  power_spike_item:
+    - "漂亮！{item} 出来了，这波可以主动找节奏打先手！"
+  economy_idle_remind:
+    - "兜里都攒了 {gold} 金了，下波回补把 {buy_item} 做出来别烂在包里！"
+  assist_cheer:
+    - "漂亮助攻！已经 {assists} 个助攻了，这波团战贡献拉满！"

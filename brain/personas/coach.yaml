@@ -82,3 +82,15 @@ templates:
     - "目前处于连死节奏，避免单独带线，靠塔收经济。"
     - "暂停主动换血，优先跟团防守并补出关键保命装。"
     - "节奏受损，先以减少阵亡、稳步补装备为第一目标。"
+  rune_upcoming:
+    - "河道精元剩 {remain_sec} 秒刷新，优先推线控河道视野。"
+  enemy_invisible_ward_tip:
+    - "敌方含隐身威胁（{enemies}），建议右侧快捷栏常备反隐孔明灯。"
+  economy_milestone:
+    - "时间节点：{label}，合理分配地图资源。"
+  power_spike_item:
+    - "关键装 {item} 已成型，进入强势期，可主动带动推进或抓单。"
+  economy_idle_remind:
+    - "持有 {gold} 金币未转化战力，安全脱战后优先补出 {buy_item}。"
+  assist_cheer:
+    - "助攻已达 {assists} 次，控场与保护衔接非常到位。"

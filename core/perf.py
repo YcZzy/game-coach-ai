@@ -18,6 +18,34 @@ import time
 from typing import Any
 
 
+def enable_dpi_awareness() -> bool:
+    """在 Windows 下声明进程 DPI 感知，避免 125%/150% 缩放导致抓屏坐标与桌宠位置漂移。
+
+    优先尝试 Per-Monitor V2，失败时回退到旧版 SetProcessDPIAware；非 Windows 直接返回 False。
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        user32 = ctypes.windll.user32
+        if hasattr(user32, "SetProcessDpiAwarenessContext"):
+            if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+                return True
+    except Exception:
+        pass
+    try:
+        shcore = ctypes.windll.shcore
+        # PROCESS_PER_MONITOR_DPI_AWARE = 2
+        if shcore.SetProcessDpiAwareness(2) == 0:
+            return True
+    except Exception:
+        pass
+    try:
+        return bool(ctypes.windll.user32.SetProcessDPIAware())
+    except Exception:
+        return False
+
+
 def lower_process_priority() -> bool:
     """将当前助手进程设为低于正常优先级（仅作用于自身进程，绝不触碰游戏进程）。
 
@@ -79,10 +107,10 @@ def get_process_memory_mb() -> float:
         return 0.0
 
 
-def trim_process_memory() -> int:
-    """回收 Python 垃圾并（在 Windows 上）建议系统收缩自身工作集内存。"""
+def trim_process_memory(*, empty_working_set: bool = False) -> int:
+    """回收 Python 垃圾；仅在显式开启时调用 EmptyWorkingSet（避免新局开始时触发冷缺页抖动）。"""
     collected = gc.collect()
-    if sys.platform == "win32":
+    if empty_working_set and sys.platform == "win32":
         try:
             handle = ctypes.windll.kernel32.GetCurrentProcess()
             ctypes.windll.psapi.EmptyWorkingSet(handle)

@@ -304,6 +304,16 @@ class PetWindow:
         import tkinter as tk
         import tkinter.font as tkfont
 
+        if os.name == "nt":
+            try:
+                import ctypes
+
+                user32 = ctypes.windll.user32
+                if not (hasattr(user32, "SetProcessDpiAwarenessContext") and user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))):
+                    user32.SetProcessDPIAware()
+            except Exception:
+                pass
+
         self.tk = tk
         self.random = random
         self.root = tk.Tk()

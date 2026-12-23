@@ -141,6 +141,7 @@ def _slim_atlas(data: dict) -> dict:
             }
             for s in (skills.get("list") or [])
         ],
+        "relations": data.get("relations") or hero.get("relations") or {},
         "builds": builds,
     }
 
@@ -167,13 +168,14 @@ def build_compact(atlas_map: dict[str, dict] | None = None) -> dict:
             "faShu": base.get("faShu") or 0,
             "skill_order": "",
             "skills": [],
+            "relations": {},
             "builds": {},
         }
         atlas = atlas_map.get(hid)
         if atlas:
             try:
                 full = _slim_atlas(atlas)
-                for k in ("skill_order", "skills", "builds"):
+                for k in ("skill_order", "skills", "relations", "builds"):
                     slim[k] = full[k]
                 atlas_ok += 1
             except Exception as exc:  # noqa: BLE001

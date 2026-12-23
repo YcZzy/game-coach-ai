@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-stdlib:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run unit tests (pure stdlib)
+        run: python3 -m unittest discover -s tests -v
+      - name: Run offline demo smoke check
+        run: python3 main.py --mode demo --persona bro
+
+  test-vision-headless:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install headless vision test deps
+        run: pip install numpy opencv-python-headless
+      - name: Run unit tests (with headless vision)
+        run: python3 -m unittest discover -s tests -v

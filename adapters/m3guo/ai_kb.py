@@ -53,11 +53,29 @@ _NEED_RULES: tuple[tuple[str, str], ...] = (
     ("辅助", "辅助游走"),
 )
 
-_cached: dict[str, Any] = {"mtime": None, "kb": {}}
+_cached: dict[str, Any] = {"mtime": None, "kb": {}, "no_star": {}}
 
 
 def _norm(name: str) -> str:
-    return str(name or "").replace("＊", "*").replace(" ", "").strip()
+    s = str(name or "").replace(" ", "").strip()
+    for ch in ("＊", "·", "×", "•", "∗", "★", "☆"):
+        s = s.replace(ch, "*")
+    return s
+
+
+def _rebuild_no_star_index(kb: dict[str, Any]) -> dict[str, str]:
+    heroes = kb.get("heroes") or {}
+    buckets: dict[str, list[str]] = {}
+    for name in heroes:
+        stripped = _norm(name).replace("*", "")
+        if stripped:
+            buckets.setdefault(stripped, []).append(name)
+    # 仅在去掉 '*' 后唯一对应一个规范名时自动反查；若出现歧义优先带 '*' 的变体需调用方明示
+    out: dict[str, str] = {}
+    for stripped, names in buckets.items():
+        if len(names) == 1:
+            out[stripped] = names[0]
+    return out
 
 
 def clean_text(text: str) -> str:
@@ -87,10 +105,13 @@ def load_ai_kb() -> dict[str, Any]:
         return {}
     if _cached["mtime"] != mtime:
         try:
-            _cached["kb"] = json.loads(AI_KB_PATH.read_text(encoding="utf-8"))
+            kb_data = json.loads(AI_KB_PATH.read_text(encoding="utf-8"))
+            _cached["kb"] = kb_data
+            _cached["no_star"] = _rebuild_no_star_index(kb_data)
             _cached["mtime"] = mtime
         except Exception:
             _cached["kb"] = {}
+            _cached["no_star"] = {}
     return _cached["kb"]
 
 
@@ -98,6 +119,7 @@ def release_cache() -> bool:
     """释放常驻内存的原始 JSON 资料库（约 10~18MB）；下次查询时自动按需重新加载。"""
     had = bool(_cached.get("kb"))
     _cached["kb"] = {}
+    _cached["no_star"] = {}
     _cached["mtime"] = None
     return had
 
@@ -106,15 +128,45 @@ def has_data() -> bool:
     return bool(load_ai_kb().get("heroes"))
 
 
+def resolve_hero_name(name: str) -> str:
+    """将 OCR/口语英雄名归一化为官方资料库规范名（支持 梦关羽 -> 梦*关羽 与全角星号）。"""
+    key = _norm(name)
+    if not key:
+        return ""
+    kb = load_ai_kb()
+    heroes = kb.get("heroes") or {}
+    if key in heroes:
+        return key
+    stripped = key.replace("*", "")
+    # 别名纠偏（常见 OCR/玩家口语写法）
+    alias_map = {
+        "墨子": "墨家传人",
+        "左慈": "左辞",
+    }
+    if stripped in alias_map and alias_map[stripped] in heroes:
+        return alias_map[stripped]
+    no_star = _cached.get("no_star") or {}
+    if stripped in no_star:
+        return no_star[stripped]
+    # 含星号/无星号子串宽松匹配（长度 >= 2 避免单字误命中）
+    if len(stripped) >= 2:
+        for k in heroes:
+            k_stripped = _norm(k).replace("*", "")
+            if key == k or (stripped in k_stripped and abs(len(k_stripped) - len(stripped)) <= 1):
+                return k
+    return key
+
+
 def get_hero(name: str) -> dict[str, Any] | None:
     kb = load_ai_kb()
     heroes = kb.get("heroes") or {}
-    key = _norm(name)
-    if key in heroes:
-        return heroes[key]
-    # 宽松匹配：OCR 可能带后缀/别名
+    resolved = resolve_hero_name(name)
+    if resolved in heroes:
+        return heroes[resolved]
+    key = _norm(name).replace("*", "")
     for k, v in heroes.items():
-        if key and (key == k or (len(key) >= 2 and key in k)):
+        k_clean = _norm(k).replace("*", "")
+        if key and len(key) >= 2 and key in k_clean:
             return v
     return None
 
@@ -147,8 +199,13 @@ def item_price(name: str) -> int | None:
 
 _ITEM_ALIASES: dict[str, str] = {
     "跳石": "瞬移*疾电靴",
+    "疾电靴": "瞬移*疾电靴",
     "飞鞋": "瞬移*飞云履",
-    "红甲": "赤红*不屈巨枪",
+    "红甲": "抵挡*红龙鳞甲",
+    "红龙甲": "抵挡*红龙鳞甲",
+    "红龙鳞甲": "抵挡*红龙鳞甲",
+    "不屈巨枪": "赤红*不屈巨枪",
+    "赤红巨枪": "赤红*不屈巨枪",
     "bkb": "御魔*青钢枪",
     "青钢枪": "御魔*青钢枪",
     "盘龙枪": "御魔*盘龙枪",
@@ -156,6 +213,58 @@ _ITEM_ALIASES: dict[str, str] = {
     "碎甲锥": "破防*碎甲之锥",
     "钢盾": "格挡*无双钢盾",
 }
+
+_RECIPES_PATH = Path(__file__).resolve().parent / "item_recipes.json"
+_recipes_cache: dict[str, Any] = {"mtime": None, "data": {}}
+
+
+def load_item_recipes() -> dict[str, dict[str, Any]]:
+    """读取 DT26 外置装备合成配方（按文件 mtime 缓存，零第三方依赖）。"""
+    try:
+        mtime = _RECIPES_PATH.stat().st_mtime
+    except OSError:
+        return {}
+    if _recipes_cache["mtime"] != mtime:
+        try:
+            raw = json.loads(_RECIPES_PATH.read_text(encoding="utf-8"))
+            _recipes_cache["data"] = dict(raw.get("recipes") or {})
+            _recipes_cache["mtime"] = mtime
+        except Exception:
+            _recipes_cache["data"] = {}
+    return _recipes_cache["data"]
+
+
+def item_components(name: str) -> list[tuple[str, int]]:
+    """返回目标装备在 DT26 下的可购买配件 [(配件名, 价格)]（按价格降序）。"""
+    found = get_item(name)
+    canonical = found[0] if found else _norm(name)
+    recipe = load_item_recipes().get(canonical) or {}
+    comps: list[tuple[str, int]] = []
+    for raw_comp in recipe.get("components") or []:
+        cname = _norm(str(raw_comp))
+        price = item_price(cname)
+        if cname and price and price > 0:
+            comps.append((cname, int(price)))
+    comps.sort(key=lambda x: -x[1])
+    return comps
+
+
+def strip_tier_suffix(name: str) -> str:
+    """去除装备高阶升级后缀（如 禁魔*噬魂古杖.3 -> 禁魔*噬魂古杖）。"""
+    return re.sub(r"\.[1-5]$", "", _norm(name))
+
+
+def split_build_tiers(items: list[str], *, core_limit: int = 6) -> tuple[list[str], list[str]]:
+    """将官方 12 件推荐池拆分为 (core_items 6格主路线, situational_items 克制替换池)。"""
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for raw in items or []:
+        base = strip_tier_suffix(str(raw))
+        if not base or base in seen:
+            continue
+        seen.add(base)
+        cleaned.append(base)
+    return cleaned[:core_limit], cleaned[core_limit:]
 
 
 def get_item(name: str) -> tuple[str, dict[str, Any]] | None:
@@ -271,6 +380,7 @@ def select_build(hero: str, role: str = "", lane: str = "") -> dict[str, Any] | 
     if chosen is None:
         return None
     items = [str(x) for x in (chosen.get("items") or []) if str(x).strip()]
+    core_items, situational_items = split_build_tiers(items, core_limit=6)
     return {
         "lane": chosen_lane,
         "outfit": str(chosen.get("outfit") or ""),
@@ -278,6 +388,8 @@ def select_build(hero: str, role: str = "", lane: str = "") -> dict[str, Any] | 
         "damage": str(chosen.get("damage") or ""),
         "score": float(chosen.get("score") or 0),
         "items": items,
+        "core_items": core_items,
+        "situational_items": situational_items,
     }
 
 
@@ -453,6 +565,25 @@ def recommend_draft_picks(
         scored.append((nm, score - idx * 0.001, "，".join(head)))
     scored.sort(key=lambda x: -x[1])
     return scored[: max(1, top_n)]
+
+
+def recommend_ban_picks(
+    bans_existing: list[str] | None = None,
+    preferred_heroes: list[str] | None = None,
+    top_n: int = 3,
+) -> list[str]:
+    """根据版本热度榜推荐优先禁用英雄（排除已禁与玩家本命英雄）。"""
+    excluded = {_norm(x) for x in (bans_existing or []) if str(x).strip()}
+    excluded |= {_norm(x) for x in (preferred_heroes or []) if str(x).strip()}
+    bans: list[str] = []
+    for row in hot_list():
+        nm = _norm(str(row.get("name") or ""))
+        if not nm or nm in excluded or nm in bans:
+            continue
+        bans.append(nm)
+        if len(bans) >= max(1, top_n):
+            break
+    return bans
 
 
 _DRAFT_LINE_COUNTER = 0

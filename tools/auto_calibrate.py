@@ -175,6 +175,31 @@ def auto_calibrate_image(
     return key, ui_mode, regions
 
 
+def auto_calibrate_live_frame(
+    frame: Any,
+    *,
+    resolution: str | None = None,
+    profile_path: Path | None = None,
+    model: str = "qwen3-vl-plus",
+) -> tuple[str, str, dict[str, dict[str, float]]]:
+    """从实时 BGR 内存帧直接完成首帧 VLM 自动标定并缓存（供 live 模式无感调用）。"""
+    import tempfile
+
+    try:
+        import cv2
+    except ImportError as exc:
+        raise RuntimeError("实时帧自动标定需要安装 opencv-python") from exc
+    h, w = frame.shape[:2]
+    res = resolution or f"{w}x{h}"
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+        tmp_path = Path(tf.name)
+    try:
+        cv2.imwrite(str(tmp_path), frame)
+        return auto_calibrate_image(tmp_path, resolution=res, profile_path=profile_path, model=model)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="《梦三国 2》首帧 VLM 自动标定工具（革新/怀旧/任意分辨率）")
     parser.add_argument("--image", required=True, help="对局截图路径")

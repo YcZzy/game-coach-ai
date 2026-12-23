@@ -1,0 +1,20 @@
+{
+  "description": "《梦三国 2》娱乐*三国无双（DT26）黄金 RAG 问答回归集",
+  "cases": [
+    {"query": "炎魔怎么抢", "must_contain_any": ["炎魔", "325", "视野"]},
+    {"query": "出跳石还是红甲", "must_contain_any": ["跳石", "红甲", "御魔"]},
+    {"query": "逆风怎么翻盘", "must_contain_any": ["逆风", "单带", "御魔", "高地"]},
+    {"query": "开局买什么装备", "must_contain_any": ["出门装", "速度之靴", "生命瓶", "孔明灯"]},
+    {"query": "我是新手玩什么英雄", "must_contain_any": ["新手", "于禁", "黄忠", "小乔", "华佗"], "must_not_contain": ["军团出征", "英霸官渡"]},
+    {"query": "现在是几分钟刷熊王", "must_contain_any": ["熊王", "5 分钟", "12:30"]},
+    {"query": "对面有董卓怎么打", "must_contain_any": ["董卓", "小兵后面", "钩子"]},
+    {"query": "于禁怕谁克制", "must_contain_any": ["于禁", "净化驱魔剑", "青钢枪"]},
+    {"query": "跳石合成配方是什么", "must_contain_any": ["速度之靴", "闪耀之石"]},
+    {"query": "怎么刷钱", "must_contain_any": ["刷钱", "掠夺", "猎空爪"]},
+    {"query": "这把刮痧打不动肉", "must_contain_any": ["碎甲之锥", "破甲"]},
+    {"query": "对面控多咋办", "must_contain_any": ["御魔", "红甲", "青钢枪"]},
+    {"query": "普通野怪和河道精元什么时候刷新", "must_contain_any": ["0:30", "2分钟"]},
+    {"query": "采矿钓鱼几分钟翻倍", "must_contain_any": ["15分钟", "25分钟"]},
+    {"query": "打野和中路强势英雄推荐", "must_contain_any": ["梦*甘宁", "诸葛亮"]}
+  ]
+}

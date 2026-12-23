@@ -27,6 +27,7 @@ import urllib.request
 import wave
 
 from core.events import PersonaOutput
+from voice.text_sanitizer import sanitize_for_tts
 
 DASHSCOPE_TTS_URL = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
 RUNTIME_CACHE_KEEP = 60
@@ -151,6 +152,43 @@ def detect_audio_ext(data: bytes, content_type: str = "", url: str = "") -> str:
     return ".wav"
 
 
+def concat_wav_segments(paths: list[Path], out_path: Path | None = None) -> bytes | None:
+    """用纯标准库 wave 将多段同采样率/声道/位宽 WAV 无缝拼接（用于 P0 本地双段秒播）。"""
+    valid = [p for p in paths if p and p.exists() and p.stat().st_size > 44]
+    if not valid:
+        return None
+    params = None
+    chunks: list[bytes] = []
+    for path in valid:
+        try:
+            ensure_wav_file_valid(path)
+            with wave.open(str(path), "rb") as wf:
+                cur_params = (wf.getnchannels(), wf.getsampwidth(), wf.getframerate())
+                if params is None:
+                    params = cur_params
+                elif cur_params != params:
+                    return None
+                chunks.append(wf.readframes(wf.getnframes()))
+        except Exception:
+            return None
+    if params is None or not chunks:
+        return None
+    import io
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as out:
+        out.setnchannels(params[0])
+        out.setsampwidth(params[1])
+        out.setframerate(params[2])
+        for data in chunks:
+            out.writeframes(data)
+    raw = buf.getvalue()
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(raw)
+    return raw
+
+
 class TtsClient:
     """TTS 播放器与缓存管理。"""
 
@@ -172,8 +210,11 @@ class TtsClient:
         self.tts_model = tts_model
         self.endpoint = endpoint
         self.timeout_sec = timeout_sec
-        # cache_first=优先播放预录通用 P0 语音 | hybrid=保留英雄名/血量具体情报（先秒播提示音，再动态播报）
-        self.p0_mode = "hybrid" if str(p0_mode).strip().lower() == "hybrid" else "cache_first"
+        # cache_first=优先预录通用 P0 | segmented_local=本地双段拼接(<150ms) | hybrid=提示音+动态播报
+        mode_norm = str(p0_mode).strip().lower()
+        if mode_norm not in {"cache_first", "segmented_local", "hybrid"}:
+            mode_norm = "cache_first"
+        self.p0_mode = mode_norm
         self.cache_hits = 0
         self.synth_count = 0
         self._proc: subprocess.Popen[bytes] | None = None
@@ -192,6 +233,18 @@ class TtsClient:
     def is_speaking(self) -> bool:
         """是否正在播放（或刚播完的尾音窗口内）。"""
         return bool(self.play_audio) and time.monotonic() < self._speaking_until
+
+    def wait_until_idle(self, timeout_sec: float = 3.0) -> bool:
+        """等待当前播放结束（不超过 timeout_sec），用于顺序播报避免截断上一句。"""
+        if not self.play_audio:
+            return True
+        deadline = time.monotonic() + max(0.0, float(timeout_sec))
+        while time.monotonic() < deadline:
+            remaining = self._speaking_until - time.monotonic()
+            if remaining <= 0.0:
+                return True
+            time.sleep(min(0.05, remaining))
+        return time.monotonic() >= self._speaking_until
 
     def recent_texts(self, window_sec: float = 8.0) -> list[str]:
         """最近 window_sec 秒内播报过的文本（用于回声过滤）。"""
@@ -312,9 +365,10 @@ class TtsClient:
 
     def _synth_runtime_audio(self, text: str, voice_name: str) -> Path:
         """合成并写入运行期缓存目录，按内容哈希去重，自动推断真实后缀并清理旧文件。"""
+        tts_text = sanitize_for_tts(text) or text
         cache_dir = self.cache_dir / "_runtime"
         cache_dir.mkdir(parents=True, exist_ok=True)
-        digest = hashlib.md5(f"{self.tts_model}|{voice_name}|{text}".encode("utf-8")).hexdigest()[:20]
+        digest = hashlib.md5(f"{self.tts_model}|{voice_name}|{tts_text}".encode("utf-8")).hexdigest()[:20]
         for ext in (".wav", ".mp3", ".ogg", ".flac"):
             existing = cache_dir / f"{digest}{ext}"
             if existing.exists():
@@ -322,7 +376,7 @@ class TtsClient:
                     ensure_wav_file_valid(existing)
                 return existing
 
-        audio_url = self._request_audio_url(text, voice_name)
+        audio_url = self._request_audio_url(tts_text, voice_name)
         with self._urlopen(audio_url) as audio_resp:
             data = audio_resp.read()
             content_type = audio_resp.headers.get("Content-Type", "") if audio_resp.headers else ""
@@ -350,6 +404,25 @@ class TtsClient:
             except OSError:
                 pass
 
+    def build_segmented_p0_audio(self, persona_id: str, event_name: str, entity: str = "") -> Path | None:
+        """尝试用本地预录片段（提示音 + 句头 + 实体名 + 句尾）毫秒级拼接 P0 语音。"""
+        clean_ent = str(entity or "").replace("对面", "").replace("*", "").replace("＊", "").strip()
+        if not clean_ent or "号" in clean_ent:
+            return None
+        prefix = self.cache_dir / "prefixes" / f"{persona_id}_{event_name}_head.wav"
+        ent_file = self.cache_dir / "entities" / f"{persona_id}_{clean_ent}.wav"
+        suffix = self.cache_dir / "suffixes" / f"{persona_id}_{event_name}_tail.wav"
+        if not (prefix.exists() and ent_file.exists() and suffix.exists()):
+            return None
+        chime = ensure_alert_chime(self.cache_dir / ALERT_CHIME_FILENAME)
+        out_dir = self.cache_dir / "_runtime"
+        digest = hashlib.md5(f"seg|{persona_id}|{event_name}|{clean_ent}".encode("utf-8")).hexdigest()[:16]
+        out_path = out_dir / f"seg_{digest}.wav"
+        if out_path.exists() and out_path.stat().st_size > 100:
+            return out_path
+        raw = concat_wav_segments([chime, prefix, ent_file, suffix], out_path=out_path)
+        return out_path if raw else None
+
     def play_alert_chime(self) -> bool:
         """秒播极短本地预警提示音，立刻建立危险条件反射（不覆盖文本记录）。"""
         if not self.play_audio:
@@ -367,11 +440,14 @@ class TtsClient:
         *,
         expected_gen: int | None = None,
         skip_cache: bool = False,
+        interrupt: bool = True,
     ) -> str:
         """输出一条语音指令，并返回实际走过的通道标签。
 
-        若传入 expected_gen 且期间发生过 cancel_current()，则跳过播放（返回 "stale"），
-        防止慢返回的旧 LLM/TTS 音频反向打断新 P0 预警或用户提问回复。
+        - `interrupt=True`（默认）：立刻打断当前正在播放的语音（适合 P0 抢占/用户主动提问）；
+        - `interrupt=False`：若当前有语音正在播，先温和等待最多 4 秒再播放，避免两条普通播报互相截断；
+        - 若传入 `expected_gen` 且期间发生过 `cancel_current()`，则跳过播放（返回 "stale"），
+          防止慢返回的旧 LLM/TTS 音频反向打断新 P0 预警或用户提问回复。
         """
         with self._play_lock:
             if expected_gen is not None and expected_gen != self._play_gen:
@@ -383,7 +459,7 @@ class TtsClient:
             self.cache_hits += 1
             print(f"[TTS:CACHE][{output.emotion}][P{int(output.priority)}] {output.text} ({cached.name})")
             if self.play_audio:
-                self._play_file(cached, expected_gen=gen)
+                self._play_file(cached, expected_gen=gen, interrupt=interrupt)
             return "cache"
 
         if self.backend == "console":
@@ -394,7 +470,7 @@ class TtsClient:
 
         if self.backend in {"dashscope", "dashscope_http"}:
             self.synth_count += 1
-            self._speak_dashscope_http(output, voice_name, expected_gen=gen)
+            self._speak_dashscope_http(output, voice_name, expected_gen=gen, interrupt=interrupt)
             return "dashscope_http"
 
         self.synth_count += 1
@@ -407,6 +483,7 @@ class TtsClient:
         voice_name: str,
         *,
         expected_gen: int | None = None,
+        interrupt: bool = True,
     ) -> None:
         print(f"[TTS:QWEN3:{voice_name}][{output.emotion}][P{int(output.priority)}] {output.text}")
         if not self.play_audio:
@@ -417,15 +494,20 @@ class TtsClient:
 
         try:
             audio_path = self._synth_runtime_audio(output.text, voice_name)
-            self._play_file(audio_path, expected_gen=expected_gen)
+            self._play_file(audio_path, expected_gen=expected_gen, interrupt=interrupt)
         except Exception as exc:
             print(f"[TTS:WARN] qwen3-tts-flash 调用失败: {exc}")
 
-    def _play_file(self, audio_path: Path, *, expected_gen: int | None = None) -> None:
+    def _play_file(self, audio_path: Path, *, expected_gen: int | None = None, interrupt: bool = True) -> None:
+        if not interrupt and self.is_speaking():
+            self.wait_until_idle(timeout_sec=4.0)
         with self._play_lock:
             if expected_gen is not None and expected_gen != self._play_gen:
                 return
-            self.cancel_current()
+            if interrupt:
+                self.cancel_current()
+            elif self._proc is not None and self._proc.poll() is not None:
+                self._proc = None
             duration = 3.0
             if audio_path.suffix.lower() == ".wav":
                 ensure_wav_file_valid(audio_path)

@@ -69,6 +69,23 @@ CACHE_THUMB = 12
 CACHE_DIFF_THRESHOLD = 3.0
 
 
+def compute_layout_transform(w: int, h: int) -> tuple[float, float, float, float]:
+    """计算等比居中 letterbox 映射 (sx, sy, ox, oy)，适配 16:10 / 21:9 等非 16:9 画面。"""
+    wf, hf = float(max(1, w)), float(max(1, h))
+    base_aspect = BASE_W / BASE_H
+    cur_aspect = wf / hf
+    if abs(cur_aspect - base_aspect) <= 0.05:
+        return wf / BASE_W, hf / BASE_H, 0.0, 0.0
+    # 偏宽（21:9）：按高度等比居中；偏高（16:10）：按宽度等比居中
+    if cur_aspect > base_aspect:
+        scale = hf / BASE_H
+        ox = (wf - BASE_W * scale) * 0.5
+        return scale, scale, ox, 0.0
+    scale = wf / BASE_W
+    oy = (hf - BASE_H * scale) * 0.5
+    return scale, scale, 0.0, oy
+
+
 def _norm_name(name: str) -> str:
     return (name or "").replace("＊", "*").replace(" ", "").strip()
 
@@ -558,13 +575,12 @@ class HeroSelectAnalyzer:
         import numpy as np
 
         t0 = time.time()
-        sx, sy = self._scale(frame)
-        if sy > 0 and abs((sx / sy) - 1.0) > 0.08 and not getattr(self, "_aspect_warned", False):
+        h, w = frame.shape[:2]
+        sx, sy, ox, oy = compute_layout_transform(w, h)
+        if (ox != 0.0 or oy != 0.0) and not getattr(self, "_aspect_warned", False):
             self._aspect_warned = True
-            h, w = frame.shape[:2]
             print(
-                f"[DRAFT:WARN] 当前画面比例 {w}x{h} 与基准 16:9（2560x1440）差异较大，"
-                "选人网格坐标可能偏移，建议先使用窗口化 16:9 或重新标定。",
+                f"[DRAFT] 检测到非 16:9 画面 {w}x{h}，已启用等比居中坐标映射（偏移 {ox:.0f},{oy:.0f}px）。",
             )
         self._last_cell_recomputed = 0
         state = HeroSelectState(ts=time.time())
@@ -576,7 +592,7 @@ class HeroSelectAnalyzer:
         unknown_bright = 0
         locked = 0
         for key, x1, y1, x2, y2 in self._grid_cells(sx, sy):
-            crop = self._crop(frame, x1, y1, x2, y2)
+            crop = self._crop(frame, x1 + ox, y1 + oy, x2 + ox, y2 + oy)
             if crop is None:
                 if collect_sig:
                     sig_parts.append(np.zeros(CACHE_THUMB * CACHE_THUMB, dtype=np.float32))
@@ -620,7 +636,7 @@ class HeroSelectAnalyzer:
 
         # 2) 禁用槽（我方/敌方各 4 格，按槽位顺序输出已禁英雄）
         for key, x1, y1, x2, y2 in self._ban_boxes(sx, sy):
-            crop = self._crop(frame, x1, y1, x2, y2)
+            crop = self._crop(frame, x1 + ox, y1 + oy, x2 + ox, y2 + oy)
             if crop is None:
                 if collect_sig:
                     sig_parts.append(np.zeros(CACHE_THUMB * CACHE_THUMB, dtype=np.float32))
@@ -644,7 +660,7 @@ class HeroSelectAnalyzer:
         picks_ally = [""] * 5
         picks_enemy = [""] * 5
         for key, x1, y1, x2, y2 in self._lineup_boxes(sx, sy):
-            crop = self._crop(frame, x1, y1, x2, y2)
+            crop = self._crop(frame, x1 + ox, y1 + oy, x2 + ox, y2 + oy)
             if crop is None:
                 if collect_sig:
                     sig_parts.append(np.zeros(CACHE_THUMB * CACHE_THUMB, dtype=np.float32))

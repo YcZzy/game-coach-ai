@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "description": "《梦三国 2》选英雄界面几何布局配置（支持按 UI 模式/分辨率扩展）",
+  "layouts": {
+    "default_2560x1440": {
+      "base_w": 2560.0,
+      "base_h": 1440.0,
+      "grid_groups": [
+        [1466.0, 1542.0, 1618.0, 1694.0],
+        [1716.0, 1793.0, 1870.0, 1947.0],
+        [1969.0, 2046.0, 2123.0, 2200.0]
+      ],
+      "grid_row_top0": 105.0,
+      "grid_row_pitch": 81.2,
+      "grid_rows": 10,
+      "ban_slot_x": [171.0, 250.0, 329.0, 408.0],
+      "ban_slot_y": {"ally": 568.0, "enemy": 647.0},
+      "ban_slot_size": 67.0,
+      "lineup_center_x": {"ally": 1580.0, "enemy": 1906.0},
+      "lineup_dx": 80.0,
+      "lineup_center_y": {"ally": 1075.0, "enemy": 1347.0},
+      "lineup_half": 31.0
+    }
+  }
+}

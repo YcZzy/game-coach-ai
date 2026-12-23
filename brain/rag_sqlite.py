@@ -11,6 +11,8 @@ from pathlib import Path
 import sqlite3
 import threading
 
+from brain.bm25 import Bm25Index
+
 HEROES_KNOWLEDGE_PATH = Path(__file__).resolve().parent.parent / "adapters" / "m3guo" / "heroes_knowledge.json"
 
 
@@ -27,6 +29,39 @@ DEFAULT_TIPS = [
 ]
 
 
+# 玩家常见黑话/口语 → 知识库标准检索词扩展（零模型依赖，显著提高自然提问召回率）
+SLANG_EXPANSIONS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("刮痧", "打不动", "肉太厚", "护甲高", "坦度高"), ("碎甲之锥", "破甲", "出装")),
+    (("控多", "控制多", "被控", "晕到死", "秒控"), ("御魔", "BKB", "红甲", "青钢枪")),
+    (("站不住", "老被秒", "保命", "太脆", "爆发高"), ("红甲", "御魔", "跳石", "无双刃盾")),
+    (("蹲人", "老被抓", "gank", "老死"), ("防抓", "视野", "消失")),
+    (("抢龙", "大龙", "大哥", "主宰"), ("炎魔", "BOSS", "上古号角")),
+    (("刷不动", "好穷", "没钱", "经济差"), ("刷钱", "掠夺", "猎空爪", "发育")),
+    (("拆迁", "推不动", "上高地"), ("推塔", "号角", "减员")),
+    (("切后排", "留不住人"), ("跳石", "游走", "支援")),
+    (("熊掌", "熊王"), ("熊王", "黑墨", "巨熊掌")),
+    (("逆风", "翻盘", "劣势", "打不过", "守高"), ("逆风", "翻盘", "发育", "守塔")),
+    (("出门装", "开局买", "开局出", "一级买"), ("出门装", "开局", "对线")),
+    (("新手", "入门", "好上手", "推荐英雄"), ("新手", "推荐", "入门")),
+    (("红甲", "红龙鳞甲"), ("抵挡*红龙鳞甲", "红龙鳞甲")),
+)
+
+
+def expand_slang_terms(question: str) -> list[str]:
+    """根据口语黑话返回补充的标准检索词（保留去重顺序）。"""
+    q_low = question.lower()
+    expanded: list[str] = []
+    seen: set[str] = set()
+    for triggers, targets in SLANG_EXPANSIONS:
+        if any(tr in q_low for tr in triggers):
+            for tg in targets:
+                tg_low = tg.lower()
+                if tg_low not in seen:
+                    seen.add(tg_low)
+                    expanded.append(tg_low)
+    return expanded
+
+
 class StrategyKnowledgeBase:
     """基于 SQLite 的轻量攻略检索库。"""
 
@@ -37,6 +72,7 @@ class StrategyKnowledgeBase:
         # 语音识别回调在后台线程里检索攻略，SQLite 连接需允许跨线程并用锁串行化访问
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        self._bm25_cache: dict[str, Bm25Index] = {}
         self._apply_pragmas()
         self._init_schema()
         self._seed_defaults()
@@ -132,12 +168,17 @@ class StrategyKnowledgeBase:
                     sub = entry["subtitle"]
                     summary = entry["summary"].replace("\n", " ")[:220]
                     text = f"【{title}】{sub}：{summary}" if sub else f"【{title}】{summary}"
+                    combined_meta = f"{title} {tag} {sub}"
+                    # 隔离非娱乐*三国无双（DT26）模式的攻略资讯，避免问“新手玩什么英雄”串出军团出征/官渡内容
+                    is_other_mode = any(m in combined_meta for m in ("军团出征", "英霸官渡", "官渡", "天命*荆州", "荆州争霸", "三国争霸"))
+                    entry_mode = "other" if is_other_mode else "dt26"
                     rows.append(
                         (
                             "m3guo",
                             f"官方资讯:{title}",
                             f"{title} {tag} 攻略 更新 改动 玩法 新手".strip(),
                             text,
+                            entry_mode,
                         )
                     )
             dt26_guides_path = ai_kb.AI_KB_DIR / "dt26_official_guides.json"
@@ -148,7 +189,8 @@ class StrategyKnowledgeBase:
                     kw = str(g.get("keywords") or "").strip()
                     content = str(g.get("content") or "").strip()
                     if cat and content:
-                        rows.append(("m3guo", cat, kw, content))
+                        rows.append(("m3guo", cat, kw, content, "dt26"))
+            normalized_rows = [r if len(r) == 5 else (*r, "dt26") for r in rows]
             with self._lock:
                 self._conn.execute(
                     "DELETE FROM strategy_tips WHERE game = 'm3guo' AND "
@@ -157,14 +199,15 @@ class StrategyKnowledgeBase:
                     "OR category = '版本热度')"
                 )
                 self._conn.executemany(
-                    "INSERT INTO strategy_tips (game, category, keywords, content) VALUES (?, ?, ?, ?)",
-                    rows,
+                    "INSERT INTO strategy_tips (game, category, keywords, content, mode) VALUES (?, ?, ?, ?, ?)",
+                    normalized_rows,
                 )
                 self._conn.execute(
                     "INSERT OR REPLACE INTO kb_meta (key, value) VALUES ('ai_kb_sig', ?)",
                     (sig,),
                 )
                 self._conn.commit()
+                self._bm25_cache.clear()
         except Exception:
             # 资料库缺失/损坏时不影响知识库其他检索
             pass
@@ -177,12 +220,20 @@ class StrategyKnowledgeBase:
                 game TEXT NOT NULL,
                 category TEXT NOT NULL,
                 keywords TEXT NOT NULL,
-                content TEXT NOT NULL
+                content TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'all'
             )
             """
         )
+        # 兼容旧库平滑补齐 mode 列，用于隔离娱乐*三国无双(dt26)与其他地图攻略
+        cols = {row[1] for row in self._conn.execute("PRAGMA table_info(strategy_tips)").fetchall()}
+        if "mode" not in cols:
+            self._conn.execute("ALTER TABLE strategy_tips ADD COLUMN mode TEXT NOT NULL DEFAULT 'all'")
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_strategy_game_cat ON strategy_tips(game, category)"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_strategy_game_mode ON strategy_tips(game, mode)"
         )
         self._conn.execute(
             """
@@ -214,16 +265,17 @@ class StrategyKnowledgeBase:
             )
             self._conn.commit()
 
-    def search(self, game: str, keyword: str, limit: int = 2) -> list[str]:
+    def search(self, game: str, keyword: str, limit: int = 2, mode: str = "dt26") -> list[str]:
         pattern = f"%{keyword}%"
         with self._lock:
             cur = self._conn.execute(
                 """
                 SELECT content FROM strategy_tips
-                WHERE game = ? AND (keywords LIKE ? OR category LIKE ? OR content LIKE ?)
+                WHERE game = ? AND mode IN (?, 'all')
+                  AND (keywords LIKE ? OR category LIKE ? OR content LIKE ?)
                 LIMIT ?
                 """,
-                (game, pattern, pattern, pattern, limit),
+                (game, mode, pattern, pattern, pattern, limit),
             )
             return [row[0] for row in cur.fetchall()]
 
@@ -250,27 +302,54 @@ class StrategyKnowledgeBase:
                         return tokens
         return tokens
 
-    def search_query(self, game: str, question: str, limit: int = 2) -> list[str]:
-        """面向自然语言提问的轻量关键词打分检索（SQLite 粗筛 + 精确实体加权）。"""
+    def _get_bm25(self, game: str, mode: str) -> Bm25Index:
+        key = f"{game}:{mode}"
+        idx = self._bm25_cache.get(key)
+        if idx is None:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT category, keywords, content FROM strategy_tips WHERE game = ? AND mode IN (?, 'all')",
+                    (game, mode),
+                ).fetchall()
+            idx = Bm25Index()
+            idx.build([(str(c), str(k), str(t)) for c, k, t in rows])
+            self._bm25_cache[key] = idx
+        return idx
+
+    def search_query(self, game: str, question: str, limit: int = 2, mode: str = "dt26") -> list[str]:
+        """面向自然语言提问的混合检索（黑话同义词扩展 + 模式隔离 + 精确实体加权 + BM25 排序）。"""
         q_low = question.lower()
+        slang_terms = expand_slang_terms(q_low)
+        bm25_scores: dict[str, float] = {}
+        try:
+            bm25 = self._get_bm25(game, mode)
+            for sc, _cat, content in bm25.search(q_low, extra_terms=slang_terms, limit=12):
+                bm25_scores[content] = sc
+        except Exception:
+            pass
         tokens = self._candidate_tokens(q_low)
+        for st in slang_terms:
+            if st not in tokens:
+                tokens.append(st)
+        tokens = tokens[:24]
         with self._lock:
             rows = []
             if tokens:
                 clauses = " OR ".join("(keywords LIKE ? OR category LIKE ?)" for _ in tokens)
-                params: list[str] = [game]
+                params: list[str] = [game, mode]
                 for tok in tokens:
                     pat = f"%{tok}%"
                     params.extend((pat, pat))
                 cur = self._conn.execute(
-                    f"SELECT category, keywords, content FROM strategy_tips WHERE game = ? AND ({clauses})",
+                    f"SELECT category, keywords, content FROM strategy_tips "
+                    f"WHERE game = ? AND mode IN (?, 'all') AND ({clauses})",
                     params,
                 )
                 rows = cur.fetchall()
             if not rows:
                 cur = self._conn.execute(
-                    "SELECT category, keywords, content FROM strategy_tips WHERE game = ?",
-                    (game,),
+                    "SELECT category, keywords, content FROM strategy_tips WHERE game = ? AND mode IN (?, 'all')",
+                    (game, mode),
                 )
                 rows = cur.fetchall()
         scored: list[tuple[int, str]] = []
@@ -285,6 +364,7 @@ class StrategyKnowledgeBase:
         is_counter_q = any(w in q_low for w in ("克制", "怕谁", "搭档", "配合"))
         for category, keywords, content in rows:
             cat_low = str(category).lower()
+            content_low = str(content).lower()
             score = 0
             if cat_low in q_low:
                 score += 6
@@ -304,8 +384,13 @@ class StrategyKnowledgeBase:
                     continue
                 if kw_low in q_low:
                     score += 1 if kw_low in generic_kws else 5
-            if score > 0:
-                scored.append((score, content))
+            for st in slang_terms:
+                if st in cat_low or st in str(keywords).lower() or st in content_low:
+                    score += 1 if st in generic_kws else 2
+            bm_sc = bm25_scores.get(content, 0.0)
+            total = score + bm_sc * 1.2
+            if total > 0:
+                scored.append((total, content))
         scored.sort(key=lambda item: item[0], reverse=True)
         return [content for _, content in scored[:limit]]
 

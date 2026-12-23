@@ -8,6 +8,7 @@ vision:
   slow_interval_sec: 2.5  # 慢通道：时钟、KDA、经济 OCR
   roi_profile: "firstperson_2560x1440"  # 可选：default | firstperson_2560x1440 | tools/auto_calibrate.py 生成的新配置
   capture_mode: "window"   # window=只抓游戏窗口客户区（推荐，窗口化也可用）；monitor=抓整块显示器
+  auto_calibrate: false    # 设为 true 时，若长时间未识别到 HUD 则自动抓 1 帧调用 VLM 标定并热重载
   window_title: "梦三国2"   # 按窗口标题模糊匹配
   monitor_index: 1         # capture_mode=monitor 时使用
 
@@ -23,6 +24,10 @@ rules:
   tower_min_enemy_dead: 2
   farm_cooldown_sec: 60.0
   lane_tip_cooldown_sec: 90.0
+  talk_mode: "balanced"        # social（相声开黑）| balanced（稳健上分）| focus（极限专注）
+  enable_rune_alerts: true     # 河道精元刷新前提醒
+  enable_stack_alerts: false   # 野区囤野提醒（高阶玩家可开）
+  combat_silence_enabled: true # 激战态自动静默 P2/P3 避免团战念经
 
 # 云端快 LLM（纯标准库 HTTP 直连阿里云百炼 OpenAI 兼容接口，零 SDK 依赖）
 # 推荐把 API Key 放到环境变量 DASHSCOPE_API_KEY，不要提交进仓库；留空/无 Key 时自动使用本地人设模板兜底
@@ -41,7 +46,9 @@ tts:
   play_audio: true
   api_key: ""                 # 留空时自动读取 llm.api_key 或环境变量 DASHSCOPE_API_KEY
   model: "qwen3-tts-flash"
-  p0_mode: "hybrid"           # cache_first=纯预录通用 P0 秒播 | hybrid=先秒播 0.14s 提示音再动态报出具体英雄名/血量
+  p0_mode: "hybrid"           # cache_first=纯预录通用 P0 | segmented_local=本地双段拼接(<150ms) | hybrid=提示音+动态播报
+  emotion_prosody: true       # 按情绪标签驱动动态语气策略
+  loudness_norm: true         # 音频响度归一化预留开关
 
 # Windows 麦克风免提语音识别配置（纯标准库 HTTP 直连百炼 Qwen3-ASR-Flash）
 asr:
@@ -62,6 +69,8 @@ ui_bridge:
   protocol_mode: "open_llm_vtuber"
   reconnect_interval_sec: 10.0  # 连接失败后的重试节流间隔，避免每条播报都阻塞等待
   local_pet: true  # 内置桌面宠物窗口（无需安装 Open-LLM-VTuber 即可看到角色与语音气泡）
+  in_game_view: "micro_hud"  # micro_hud（对局角落紧凑条）| pet | hidden
+  hotkeys_enabled: true      # Windows 全局热键：Ctrl+Shift+M 静音 / H 显隐 / R 重播 / V 切换话量
 
 # 性能与低内存策略（最小化对游戏帧率与内存的影响）
 performance:
@@ -77,3 +86,9 @@ performance:
 storage:
   memory_db: "data/memory.db"
   kb_db: "data/kb.db"
+
+# 云端统一代理网关与静态数据热更新（推广分发阶段使用；默认关闭）
+gateway:
+  enabled: false
+  base_url: ""
+  update_manifest_url: ""
