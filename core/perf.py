@@ -46,6 +46,22 @@ def enable_dpi_awareness() -> bool:
         return False
 
 
+def _win_current_process() -> tuple[Any, Any]:
+    """返回 (kernel32, 当前进程伪句柄)。
+
+    注意：GetCurrentProcess 返回 HANDLE(-1)，在 64 位下若未声明 restype=wintypes.HANDLE，
+    ctypes 会按默认 c_int 返回 -1，再次传参时被截断为 32 位 0x00000000FFFFFFFF 导致
+    API 报 ERROR_INVALID_HANDLE（优先级/内存回收/内存统计全部静默失效）。
+    """
+    import ctypes
+    import ctypes.wintypes as wt
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetCurrentProcess.argtypes = []
+    k32.GetCurrentProcess.restype = wt.HANDLE
+    return k32, k32.GetCurrentProcess()
+
+
 def lower_process_priority() -> bool:
     """将当前助手进程设为低于正常优先级（仅作用于自身进程，绝不触碰游戏进程）。
 
@@ -54,10 +70,13 @@ def lower_process_priority() -> bool:
     """
     if sys.platform == "win32":
         try:
+            import ctypes
             BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
-            kernel32 = ctypes.windll.kernel32
-            handle = kernel32.GetCurrentProcess()
-            return bool(kernel32.SetPriorityClass(handle, BELOW_NORMAL_PRIORITY_CLASS))
+            k32, handle = _win_current_process()
+            set_prio = k32.SetPriorityClass
+            set_prio.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            set_prio.restype = ctypes.c_int
+            return bool(set_prio(handle, BELOW_NORMAL_PRIORITY_CLASS))
         except Exception:
             return False
     try:
@@ -71,6 +90,7 @@ def get_process_memory_mb() -> float:
     """读取当前进程物理内存占用（RSS，单位 MB）。失败返回 0.0。"""
     if sys.platform == "win32":
         try:
+            import ctypes
             import ctypes.wintypes as wt
 
             class _PMC(ctypes.Structure):
@@ -89,9 +109,13 @@ def get_process_memory_mb() -> float:
 
             pmc = _PMC()
             pmc.cb = ctypes.sizeof(_PMC)
-            handle = ctypes.windll.kernel32.GetCurrentProcess()
-            ok = ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb)
-            if ok:
+            k32, handle = _win_current_process()
+            func = getattr(k32, "K32GetProcessMemoryInfo", None)
+            if func is None:
+                func = ctypes.WinDLL("psapi", use_last_error=True).GetProcessMemoryInfo
+            func.argtypes = [wt.HANDLE, ctypes.POINTER(_PMC), wt.DWORD]
+            func.restype = wt.BOOL
+            if func(handle, ctypes.byref(pmc), pmc.cb):
                 return pmc.WorkingSetSize / (1024.0 * 1024.0)
         except Exception:
             return 0.0
@@ -112,8 +136,15 @@ def trim_process_memory(*, empty_working_set: bool = False) -> int:
     collected = gc.collect()
     if empty_working_set and sys.platform == "win32":
         try:
-            handle = ctypes.windll.kernel32.GetCurrentProcess()
-            ctypes.windll.psapi.EmptyWorkingSet(handle)
+            import ctypes
+            import ctypes.wintypes as wt
+
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            empty_ws = psapi.EmptyWorkingSet
+            empty_ws.argtypes = [wt.HANDLE]
+            empty_ws.restype = wt.BOOL
+            _k32, handle = _win_current_process()
+            empty_ws(handle)
         except Exception:
             pass
     return collected

@@ -2539,6 +2539,33 @@ class TestCorePipeline(unittest.TestCase):
         self.assertLessEqual(len(b["core_items"]), 6)
         self.assertFalse(any(".3" in x for x in b["core_items"]))
 
+    def test_item_recipes_match_official_kb(self) -> None:
+        """配方数据必须与官方资料库一致：配件/卷轴存在且价格合计等于成品价格。"""
+        from adapters.m3guo import ai_kb
+
+        kb = ai_kb.load_ai_kb()
+        items = kb.get("items") or {}
+        recipes = ai_kb.load_item_recipes()
+        self.assertGreaterEqual(len(recipes), 11)
+        for target, recipe in recipes.items():
+            self.assertIn(target, items, f"配方成品不在 DT26 装备中: {target}")
+            parts = list(recipe.get("components") or []) + [str(recipe.get("scroll") or "")]
+            self.assertTrue(all(parts), f"{target} 配方缺配件或卷轴")
+            total = 0
+            for name in parts:
+                self.assertIn(name, items, f"{target} 的配件/卷轴不在装备库: {name}")
+                total += int(items[name]["price"])
+            self.assertEqual(
+                total,
+                int(items[target]["price"]),
+                f"{target} 配方配件总价 {total} != 成品价格 {items[target]['price']}",
+            )
+        # 关键回归：红龙鳞甲由诸侯王冠+回复*太守之印合成（不能误配抗魔皮甲）
+        self.assertEqual(ai_kb.item_components("抵挡*红龙鳞甲"), [("诸侯王冠", 2000), ("回复*太守之印", 1750)])
+        self.assertEqual(ai_kb.item_components("治疗*麒麟血魄"), [("血魔*麒麟心", 3300), ("岩石结晶", 500)])
+        jsz = dict(ai_kb.item_components("金沙影"))
+        self.assertIn("剑魂", jsz)
+
     def test_tts_sanitizer_and_qa_emotion(self) -> None:
         from voice.text_sanitizer import sanitize_for_tts
 

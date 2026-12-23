@@ -19,6 +19,8 @@ config.yaml
 
 # Data & media caches
 voice/emergency_cache/_runtime/
+# 仅忽略本地试听/对比用的临时版本，正式预录 *_gank_*.wav / *_low_hp_*.wav 入库以保证开箱即用
+voice/emergency_cache/*_v[0-9].wav
 *.mp4
 *.mkv
 *.avi

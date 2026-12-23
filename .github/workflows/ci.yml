@@ -16,6 +16,8 @@ jobs:
           python-version: "3.12"
       - name: Run unit tests (pure stdlib)
         run: python3 -m unittest discover -s tests -v
+      - name: Run offline evals gate (normalization / price / RAG / item builds)
+        run: python3 evals/run_all.py
       - name: Run offline demo smoke check
         run: python3 main.py --mode demo --persona bro
 
@@ -30,3 +32,18 @@ jobs:
         run: pip install numpy opencv-python-headless
       - name: Run unit tests (with headless vision)
         run: python3 -m unittest discover -s tests -v
+
+  test-windows:
+    # Windows 专属路径（ctypes 句柄/抓屏/热键/DSN 等）只在 Windows 上跑得出来
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install vision test deps
+        run: pip install numpy opencv-python-headless
+      - name: Run unit tests on Windows
+        run: python -m unittest discover -s tests -v
+      - name: Run offline evals gate on Windows
+        run: python evals/run_all.py
