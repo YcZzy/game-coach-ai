@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+import sys
 import unittest
+
+# Windows 非 UTF-8 控制台（cp1252 等）下，测试里打印中文会抛 UnicodeEncodeError，统一转 UTF-8 容错输出
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 from adapters.m3guo.adapter import hud_match_evidence, stabilize_kda, update_match_presence
 from adapters.m3guo.screen_state import (
@@ -664,7 +672,10 @@ class TestCorePipeline(unittest.TestCase):
         self.assertEqual(mic.submitted_count, 1)
 
     def test_vad_gate_rejects_background_music_and_noise(self) -> None:
-        import numpy as np
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("需要 numpy（可选依赖），纯标准库环境跳过")
         import struct
 
         asr = DashScopeAsrClient({"enabled": False})
