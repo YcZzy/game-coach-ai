@@ -72,11 +72,14 @@ python3 main.py --mode chat --persona bro
 
 可直接输入：`炎魔怎么抢`、`出跳石还是红甲`、`切换教练`、`切换陪玩`。
 
-### 3. 运行单元测试
+### 3. 运行单元测试与离线评测闸门
 
 ```bash
 python3 -m unittest discover -s tests -v
+python3 evals/run_all.py      # 英雄归一化 / DT26 价格一致性 / RAG Top-2 / 出装黄金用例
 ```
+
+CI（`.github/workflows/ci.yml`）会在 Ubuntu（纯标准库 / headless vision）与 Windows（Python 3.13）上自动执行以上命令。
 
 ### 4. 安装可选视觉依赖（仅实机抓屏 / 录屏回放需要）
 
@@ -121,6 +124,8 @@ game-coach-ai/
 ├── voice/                     # TTS（P0 缓存优先 + 打断）与 VAD/ASR 骨架
 ├── ui_bridge/                 # Open-LLM-VTuber / Live2D 桌宠桥接
 ├── tools/                     # ROI 标定器、离线回放测试器、P0 语音缓存生成工具
+├── evals/                     # 离线评测闸门（归一化 / 价格 / RAG / 出装黄金用例）
+├── .github/workflows/ci.yml   # CI：Ubuntu 纯标准库 + headless vision + Windows 3.13
 ├── tests/                     # 单元测试（纯标准库 unittest）
 ├── config.example.yaml        # 运行配置模板
 ├── AGENTS.md                  # AI 协作与工程规范
@@ -131,5 +136,5 @@ game-coach-ai/
 
 - **已完成**：零素材依赖的核心调度、娱乐模式固定规则与 BOSS 时间轴配置、SQLite 攻略库与长期记忆、3 套人设、自由问答、赛后复盘、P0 语音缓存工具、Live2D 桌宠桥接协议、小地图敌方红圈检测（含重叠双环拆分）与英雄名识别。
 - **已实机标定**：`roi_profiles.json` 内置 `firstperson_2560x1440` 第一视角配置（时钟 / KDA / 金币 / 血条 / 英雄名 / 团队击杀 / 小地图）；
-- **已知限制**：官网共 144 位英雄、模板库实收 135 张头像（张鲁、邢道荣等 9 位官网缺图，会回退为"对面N号"）；重叠站位时被压在下面的英雄头像被遮挡，仍以"对面N号"播报；敌方阵亡按"团队击杀 + 最近消失轨迹"近似估计，复活时间取 25 秒可配置。
+- **已知限制**：官网 144 位英雄头像已全部入库（`adapters/m3guo/hero_icons/`，运行 `python tools/fetch_hero_icons.py` 可刷新）；重叠站位时被压在下面的英雄头像被遮挡，仍以"对面N号"播报；敌方阵亡按"团队击杀 + 最近消失轨迹"近似估计，复活时间取 25 秒可配置。
 - **待联调**：接入真实 `Open-LLM-VTuber` WebSocket 服务（未启动时桥接自动跳过并按 10 秒节流重连）。
