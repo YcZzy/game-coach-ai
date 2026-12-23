@@ -18,7 +18,7 @@ config.yaml
 *.local.json
 
 # Data & media caches
-voice/emergency_cache/
+voice/emergency_cache/_runtime/
 *.mp4
 *.mkv
 *.avi
@@ -26,9 +26,7 @@ data/*.db
 data/*.log
 data/frames/
 data/chroma/
-
-# 官网英雄头像模板（版权素材不入库，运行 tools/fetch_hero_icons.py 本地生成）
-adapters/m3guo/hero_icons/
+data/recaps/
 
 # OS & IDE
 .DS_Store

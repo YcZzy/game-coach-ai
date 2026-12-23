@@ -554,13 +554,22 @@ class HeroSelectAnalyzer:
         self._last_cell_recomputed += 1
         return payload
 
-    def analyze(self, frame: Any) -> HeroSelectState:
+    def analyze(self, frame: Any, precomputed_sig: Any = None) -> HeroSelectState:
         import numpy as np
 
         t0 = time.time()
         sx, sy = self._scale(frame)
+        if sy > 0 and abs((sx / sy) - 1.0) > 0.08 and not getattr(self, "_aspect_warned", False):
+            self._aspect_warned = True
+            h, w = frame.shape[:2]
+            print(
+                f"[DRAFT:WARN] 当前画面比例 {w}x{h} 与基准 16:9（2560x1440）差异较大，"
+                "选人网格坐标可能偏移，建议先使用窗口化 16:9 或重新标定。",
+            )
         self._last_cell_recomputed = 0
         state = HeroSelectState(ts=time.time())
+        sig_parts: list[Any] = []
+        collect_sig = precomputed_sig is None
 
         # 1) 网格：收集每个亮格的前几名候选，随后做“英雄不重复”的全局贪心分配
         grid_cands: list[tuple[tuple[int, int], list[tuple[str, float]]]] = []
@@ -569,8 +578,13 @@ class HeroSelectAnalyzer:
         for key, x1, y1, x2, y2 in self._grid_cells(sx, sy):
             crop = self._crop(frame, x1, y1, x2, y2)
             if crop is None:
+                if collect_sig:
+                    sig_parts.append(np.zeros(CACHE_THUMB * CACHE_THUMB, dtype=np.float32))
                 continue
             kind, cands = self._cell_payload(key, crop)
+            if collect_sig:
+                cached = self._cache.get(key)
+                sig_parts.append(cached[0] if cached is not None else np.zeros(CACHE_THUMB * CACHE_THUMB, dtype=np.float32))
             if kind == "dim":
                 continue
             if kind == "lock":
@@ -608,8 +622,13 @@ class HeroSelectAnalyzer:
         for key, x1, y1, x2, y2 in self._ban_boxes(sx, sy):
             crop = self._crop(frame, x1, y1, x2, y2)
             if crop is None:
+                if collect_sig:
+                    sig_parts.append(np.zeros(CACHE_THUMB * CACHE_THUMB, dtype=np.float32))
                 continue
             kind, cands = self._cell_payload(key, crop)
+            if collect_sig:
+                cached = self._cache.get(key)
+                sig_parts.append(cached[0] if cached is not None else np.zeros(CACHE_THUMB * CACHE_THUMB, dtype=np.float32))
             if kind != "slot" or len(cands) < 2:
                 continue
             name, score = cands[0]
@@ -627,8 +646,13 @@ class HeroSelectAnalyzer:
         for key, x1, y1, x2, y2 in self._lineup_boxes(sx, sy):
             crop = self._crop(frame, x1, y1, x2, y2)
             if crop is None:
+                if collect_sig:
+                    sig_parts.append(np.zeros(CACHE_THUMB * CACHE_THUMB, dtype=np.float32))
                 continue
             kind, cands = self._cell_payload(key, crop)
+            if collect_sig:
+                cached = self._cache.get(key)
+                sig_parts.append(cached[0] if cached is not None else np.zeros(CACHE_THUMB * CACHE_THUMB, dtype=np.float32))
             if kind != "slot" or len(cands) < 2:
                 continue
             name, score = cands[0]
@@ -642,6 +666,6 @@ class HeroSelectAnalyzer:
         state.picks_ally = picks_ally
         state.picks_enemy = picks_enemy
 
-        state.signature = self.signature(frame)
+        state.signature = precomputed_sig if precomputed_sig is not None else (np.concatenate(sig_parts) if sig_parts else None)
         self._last_analyze_sec = time.time() - t0
         return state

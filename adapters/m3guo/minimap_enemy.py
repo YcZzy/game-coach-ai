@@ -86,36 +86,54 @@ def _minimap_crop(frame: Any, region: dict[str, float]) -> Any:
     return crop_region(frame, region)
 
 
-def _red_mask(crop: Any) -> Any:
-    """严格亮红掩码：只保留血条/红环那种高饱和红色，排除头像肤色与暗红建筑。"""
-    import cv2
+@functools.lru_cache(maxsize=8)
+def _grid_coords(h: int, w: int) -> tuple[Any, Any]:
+    """缓存小地图坐标网格，避免每帧分配两张 float/int 大数组。"""
     import numpy as np
 
-    b, g, r = [ch.astype(np.int16) for ch in cv2.split(crop)]
+    return np.mgrid[0:h, 0:w]
+
+
+@functools.lru_cache(maxsize=16)
+def _coverage_template(scale: float, sectors: int = 16) -> tuple[int, Any, Any]:
+    """预计算环形扇区偏移索引，避免每候选环每帧重复 mgrid/sqrt/arctan2。"""
+    import numpy as np
+
+    r0, r1 = 11.0 * scale, 17.0 * scale
+    R = int(math.ceil(r1))
+    yy, xx = np.mgrid[-R : R + 1, -R : R + 1]
+    d = np.sqrt(xx * xx + yy * yy)
+    band = (d >= r0) & (d <= r1)
+    ang = (np.arctan2(yy, xx) + math.pi) / (2.0 * math.pi)
+    buckets = (np.floor(ang * sectors).astype(np.int32) % sectors)
+    return R, band, buckets
+
+
+def _red_mask(crop: Any) -> Any:
+    """严格亮红掩码：直接通道切片减少 cv2.split 与多余数组分配。"""
+    import numpy as np
+
+    b = crop[:, :, 0].astype(np.int16)
+    g = crop[:, :, 1].astype(np.int16)
+    r = crop[:, :, 2].astype(np.int16)
     return ((r > 150) & ((r - g) > 80) & ((r - b) > 70)).astype(np.float32)
 
 
 def _ring_coverage(red: Any, x: int, y: int, scale: float, sectors: int = 16) -> float:
     """统计红环在圆周 16 个扇区中的覆盖比例：真环绕圈连贯，红点团只占少数扇区。"""
-    import math
-
     import numpy as np
 
     h, w = red.shape
-    r0, r1 = 11.0 * scale, 17.0 * scale
-    R = int(math.ceil(r1))
+    R, band_tpl, buckets_tpl = _coverage_template(round(scale, 3), sectors)
     y0, y1 = max(0, y - R), min(h, y + R + 1)
     x0, x1 = max(0, x - R), min(w, x + R + 1)
+    ty0, ty1 = y0 - (y - R), y1 - (y - R)
+    tx0, tx1 = x0 - (x - R), x1 - (x - R)
     sub = red[y0:y1, x0:x1]
-    yy, xx = np.mgrid[y0:y1, x0:x1]
-    dx, dy = xx - x, yy - y
-    d = np.sqrt(dx * dx + dy * dy)
-    band = (d >= r0) & (d <= r1) & (sub > 0)
-    if not band.any():
+    active = band_tpl[ty0:ty1, tx0:tx1] & (sub > 0)
+    if not active.any():
         return 0.0
-    ang = (np.arctan2(dy[band], dx[band]) + math.pi) / (2.0 * math.pi)
-    buckets = np.floor(ang * sectors).astype(int) % sectors
-    return len(set(buckets.tolist())) / float(sectors)
+    return int(np.unique(buckets_tpl[ty0:ty1, tx0:tx1][active]).size) / float(sectors)
 
 
 def _ring_score_maps(red: Any, scale: float) -> tuple[Any, Any]:
@@ -125,9 +143,9 @@ def _ring_score_maps(red: Any, scale: float) -> tuple[Any, Any]:
 
     h, w = red.shape
     best = np.zeros((h, w), dtype=np.float32)
-    for k in _ring_kernels(scale):
+    for k in _ring_kernels(round(scale, 3)):
         np.maximum(best, cv2.filter2D(red, -1, k, borderType=cv2.BORDER_CONSTANT), out=best)
-    inner = cv2.filter2D(red, -1, _inner_kernel(scale), borderType=cv2.BORDER_CONSTANT)
+    inner = cv2.filter2D(red, -1, _inner_kernel(round(scale, 3)), borderType=cv2.BORDER_CONSTANT)
     return best, inner
 
 
@@ -157,7 +175,7 @@ def _detect_ring_centers(red: Any, scale: float) -> list[tuple[int, int, float]]
 
     # 残差图：把已识别环所在的环带像素清零，剩下的红色弧段若还能凑成一圈，就是被遮挡的第二个敌人
     residual = red.copy()
-    yy, xx = np.mgrid[0:h, 0:w]
+    yy, xx = _grid_coords(h, w)
     r0, r1 = OVERLAP_BAND_PX[0] * scale, OVERLAP_BAND_PX[1] * scale
 
     def zero_band(cx: float, cy: float) -> None:

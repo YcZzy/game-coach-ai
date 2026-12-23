@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+from collections import deque
 import json
 import os
+import threading
 from typing import Any
 import urllib.error
 import urllib.request
@@ -27,16 +29,60 @@ class FastLlmClient:
         self.timeout_sec = float(cfg.get("timeout_sec", 8.0))
         self.persona_manager = persona_manager
         self.call_count = 0
+        self._lock = threading.RLock()
+        self._history_persona_id = persona_manager.current.id
+        self._max_history_turns = max(1, int(cfg.get("max_history_turns", 6)))
+        self._history: deque[tuple[str, str]] = deque(maxlen=self._max_history_turns)
 
-    def _chat_completion(self, system_prompt: str, user_prompt: str, max_tokens: int, temperature: float) -> str:
+    def clear_history(self) -> None:
+        with self._lock:
+            self._history.clear()
+            self._history_persona_id = self.persona_manager.current.id
+
+    def _sync_history_persona(self, persona_id: str) -> None:
+        if persona_id != self._history_persona_id:
+            self._history.clear()
+            self._history_persona_id = persona_id
+
+    @staticmethod
+    def _event_grounding_ok(event: GameEvent, content: str) -> bool:
+        """校验 LLM 润色后的事件文本是否保留了关键事实实体（防止改错装备/BOSS/英雄名）。"""
+        text = content.replace(" ", "")
+        data = event.data or {}
+        if event.event in {"item_advice", "farm_item_ready"}:
+            buy_item = str(data.get("buy_item") or "").replace(" ", "")
+            if buy_item:
+                # 允许使用 * 后半段简称（如 御魔*青钢枪 -> 青钢枪）
+                short = buy_item.split("*")[-1] if "*" in buy_item else buy_item
+                if buy_item not in text and short not in text:
+                    return False
+        if event.event == "boss_upcoming":
+            boss_name = str(data.get("boss_name") or "").replace(" ", "")
+            if boss_name and boss_name not in text:
+                return False
+        # 旁观教练不得冒充局内队友英雄说“等我控住/我来开团/我扛着”
+        for bad in ("等我控", "等我开", "我来控", "我先手", "我上去扛", "等我技能"):
+            if bad in text:
+                return False
+        return True
+
+    def _chat_completion(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int,
+        temperature: float,
+        history: list[dict[str, str]] | None = None,
+    ) -> str:
         url = f"{self.base_url}/chat/completions"
+        messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        if history:
+            messages.extend(history)
+        messages.append({"role": "user", "content": user_prompt})
         payload = json.dumps(
             {
                 "model": self.model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
+                "messages": messages,
                 "max_tokens": max_tokens,
                 "temperature": temperature,
             }
@@ -69,12 +115,16 @@ class FastLlmClient:
             f"事件：{event.event}\n"
             f"结构化数据：{event.data}\n"
             f"参考攻略：{strategy_hint or '无'}\n"
-            "请直接输出一句适合语音播报的短话，不要解释、不要加引号。"
+            "硬性约束：\n"
+            "1. 你是旁观语音教练/陪玩，不是游戏里操作队友英雄的玩家，严禁说“等我控住/我来开团/我先手”。\n"
+            "2. 严格依据“结构化数据”和“参考攻略”，严禁编造具体时间、位置（如塔下/野区/草丛）或更换装备/英雄/BOSS名称；若数据中有装备名、金币或倒计时，必须原样保留关键名。\n"
+            "3. 用自然口语说一句短提醒（15-35字，尽量不机械照抄），直接输出播报文本，不要解释、不要加引号。"
         )
         try:
-            content = self._chat_completion(profile.system_prompt, user_prompt, max_tokens=60, temperature=0.7)
-            if content:
-                self.call_count += 1
+            content = self._chat_completion(profile.system_prompt, user_prompt, max_tokens=72, temperature=0.48)
+            if content and self._event_grounding_ok(event, content):
+                with self._lock:
+                    self.call_count += 1
                 base_output.text = content
                 base_output.used_llm = True
         except Exception:
@@ -93,18 +143,22 @@ class FastLlmClient:
         profile = self.persona_manager.current
 
         if hints:
-            prefix = {
-                "bro": "听我的：",
-                "coach": "建议：",
-                "companion": "我的建议是呀，",
-            }.get(profile.id, "")
+            prefix = self.persona_manager.next_qa_prefix()
+            if not prefix:
+                prefix = {
+                    "bro": "听我的：",
+                    "coach": "建议：",
+                    "companion": "我的建议是呀，",
+                }.get(profile.id, "")
             fallback_text = f"{prefix}{hints[0]}"
         else:
-            fallback_text = {
-                "bro": "这波先稳住补刀看小地图，等会儿有机会再上！",
-                "coach": "当前信息不足，优先保证补刀、视野与自身存活。",
-                "companion": "先稳稳发育看好小地图呀，有危险我会马上喊你哒~",
-            }.get(profile.id, "先稳住发育，注意小地图。")
+            fallback_text = self.persona_manager.next_qa_fallback()
+            if fallback_text == "先稳住发育，注意小地图。" and not profile.qa_fallbacks:
+                fallback_text = {
+                    "bro": "这波先稳住补刀看小地图，等会儿有机会再上！",
+                    "coach": "当前信息不足，优先保证补刀、视野与自身存活。",
+                    "companion": "先稳稳发育看好小地图呀，有危险我会马上喊你哒~",
+                }.get(profile.id, fallback_text)
 
         output = PersonaOutput(
             text=fallback_text,
@@ -118,20 +172,46 @@ class FastLlmClient:
             return output
 
         hint_text = "；".join(hints) if hints else "无"
+        state_text = (state_summary or "").strip()
+        if state_text and state_text != "未知":
+            state_rule = (
+                "0. 必须严格以“当前状态”为准：若当前不在对局中（城镇大厅/房间等待/选英雄/结算），"
+                "先如实说明当前所在界面，不要编造对局内情况；但玩家问英雄出装/加点/技能/装备/版本强度等资料类问题时，"
+                "照常按参考攻略回答，不要用“先进对局”推脱。\n"
+            )
+        else:
+            state_rule = (
+                "0. 当前未传入界面状态，不要猜测玩家在大厅/选人/对局中，直接针对问题和参考攻略回答即可。\n"
+            )
         user_prompt = (
             f"游戏：《梦三国 2》娱乐模式\n"
-            f"当前状态：{state_summary or '未知'}\n"
+            f"当前状态：{state_text or '未提供'}\n"
             f"参考攻略：{hint_text}\n"
             f"玩家提问：{question}\n"
             "要求：\n"
-            "0. 必须严格以“当前状态”为准：若当前不在对局中（城镇大厅/房间等待/选英雄/结算），先如实说明当前所在界面，不要编造对局内情况，也不要给当前这局的操作指令；但玩家问英雄出装/加点/技能/装备/版本强度等资料类问题时，照常按参考攻略回答，不要用“先进对局”推脱。\n"
+            f"{state_rule}"
             "1. 必须严格遵守参考攻略里的动作方向与结论（例如说站小兵后面就绝不能说别站小兵后面），严禁反转或编造数值。\n"
-            "2. 用一句适合语音播报的简短口语回答（不超过 35 字），不要解释、不要加引号。"
+            "2. 像熟人开黑聊天一样自然回答（口语顺滑、有语气词和人情味，别像念说明书），适合语音播报（尽量 1-2 句、不超过 48 字），不要解释、不要加引号。"
         )
+        with self._lock:
+            self._sync_history_persona(profile.id)
+            history_msgs: list[dict[str, str]] = []
+            for q, a in self._history:
+                history_msgs.append({"role": "user", "content": q})
+                history_msgs.append({"role": "assistant", "content": a})
         try:
-            content = self._chat_completion(profile.system_prompt, user_prompt, max_tokens=80, temperature=0.6)
+            content = self._chat_completion(
+                profile.system_prompt,
+                user_prompt,
+                max_tokens=110,
+                temperature=0.72,
+                history=history_msgs,
+            )
             if content:
-                self.call_count += 1
+                with self._lock:
+                    self._sync_history_persona(profile.id)
+                    self.call_count += 1
+                    self._history.append((question, content))
                 output.text = content
                 output.used_llm = True
         except Exception:
@@ -220,5 +300,49 @@ class FastLlmClient:
             text += f"备选{alt}。"
         output.text = text
         output.used_llm = True
-        self.call_count += 1
+        with self._lock:
+            self.call_count += 1
         return output
+
+    def summarize_match(
+        self,
+        *,
+        hero: str,
+        kills: int,
+        deaths: int,
+        assists: int,
+        result: str,
+        gank_warnings: int,
+        deaths_after_warning: int,
+        boss_alerts: int,
+        base_output: PersonaOutput,
+        trend_context: str = "",
+        key_items: str = "",
+    ) -> PersonaOutput:
+        """用快 LLM 结合历史趋势润色赛后复盘，保留准确 KDA 与英雄名；离线/失败自动回退模板。"""
+        if not self.enabled:
+            return base_output
+        profile = self.persona_manager.current
+        kda = f"{kills}/{deaths}/{assists}"
+        user_prompt = (
+            "游戏：《梦三国 2》娱乐模式（对局刚结束，赛后复盘）\n"
+            f"英雄：{hero or '未知英雄'}\n"
+            f"战绩：{kda}（胜负：{result}）\n"
+            f"防抓预警：{gank_warnings} 次，预警后阵亡：{deaths_after_warning} 次，BOSS提醒：{boss_alerts} 次\n"
+            f"关键装：{key_items or '未记录'}\n"
+            f"历史趋势参考：{trend_context or '无'}\n"
+            "要求：\n"
+            f"1. 必须原样保留英雄名“{hero or '未知英雄'}”和 KDA“{kda}”，严禁编造不存在的数据或局内画面细节；\n"
+            "2. 结合胜负和历史趋势给一句像真人开黑朋友的赛后复盘+下局小建议（30-65字），有温度不机械，直接输出播报文本。"
+        )
+        try:
+            content = self._chat_completion(profile.system_prompt, user_prompt, max_tokens=140, temperature=0.65)
+            cleaned = (content or "").strip().strip('"“”')
+            if cleaned and kda in cleaned and (not hero or hero == "未知英雄" or hero in cleaned):
+                with self._lock:
+                    self.call_count += 1
+                base_output.text = cleaned
+                base_output.used_llm = True
+        except Exception:
+            pass
+        return base_output

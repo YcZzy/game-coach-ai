@@ -20,7 +20,7 @@ if str(ROOT) not in sys.path:
 
 from brain.persona_manager import PersonaManager
 from core.config import load_config
-from voice.tts_client import TtsClient
+from voice.tts_client import ALERT_CHIME_FILENAME, TtsClient, ensure_alert_chime
 
 P0_FIXED_LINES: dict[str, dict[str, str | list[str]]] = {
     "bro": {
@@ -53,7 +53,41 @@ P0_FIXED_LINES: dict[str, dict[str, str | list[str]]] = {
 }
 
 
-def generate_cache(cache_dir: Path, persona_filter: str | None = None) -> int:
+def _build_p0_lines_from_personas(pm: PersonaManager, pid: str) -> dict[str, list[str]]:
+    """从人设模板读取所有 P0 变体并把占位符替换为通用安全词，确保预录缓存与人设话术同步。"""
+    import re
+
+    prof = pm.switch(pid)
+    fallback = P0_FIXED_LINES.get(pid, {})
+    sample_values = {
+        "enemies": "对面有人",
+        "missing": "对面有人",
+        "missing_sec": "好几",
+        "hp_pct": "残血",
+    }
+    out: dict[str, list[str]] = {}
+    for ev_name in ("gank_warning", "gank_danger_near", "low_hp_retreat"):
+        raw_variants = prof.template_variants.get(ev_name) or []
+        cleaned: list[str] = []
+        for tpl in raw_variants:
+            txt = tpl
+            if "{missing_sec}" in txt:
+                txt = txt.replace("{missing_sec} 秒", "好久").replace("（{missing_sec} 秒）", "")
+            if "{hp_pct}" in txt:
+                txt = txt.replace("只剩 {hp_pct}%", "很低").replace("仅剩 {hp_pct}%", "很低").replace("（{hp_pct}%）", "").replace("才 {hp_pct}%", "很低").replace("剩 {hp_pct}%", "很低").replace("至 {hp_pct}%", "危险线")
+            for k, v in sample_values.items():
+                txt = txt.replace("{" + k + "}", v)
+            txt = re.sub(r"\s+", " ", txt).strip()
+            if txt and txt not in cleaned:
+                cleaned.append(txt)
+        if not cleaned:
+            spec = fallback.get(ev_name, [])
+            cleaned = [spec] if isinstance(spec, str) else list(spec)
+        out[ev_name] = cleaned
+    return out
+
+
+def generate_cache(cache_dir: Path, persona_filter: str | None = None, from_personas: bool = True) -> int:
     cfg = load_config()
     api_key = str(cfg.tts.get("api_key") or cfg.llm.get("api_key") or "")
     tts = TtsClient(
@@ -70,7 +104,7 @@ def generate_cache(cache_dir: Path, persona_filter: str | None = None) -> int:
             continue
         pm.switch(pid)
         voice_name = pm.current.voice
-        lines = P0_FIXED_LINES.get(pid, {})
+        lines = _build_p0_lines_from_personas(pm, pid) if from_personas else P0_FIXED_LINES.get(pid, {})
         for event_name, spec in lines.items():
             variants = [spec] if isinstance(spec, str) else list(spec)
             for i, text in enumerate(variants):
@@ -87,9 +121,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="批量预生成 P0 紧急预警本地语音缓存（qwen3-tts-flash）")
     parser.add_argument("--cache-dir", default=str(ROOT / "voice" / "emergency_cache"), help="缓存输出目录")
     parser.add_argument("--persona", choices=["bro", "coach", "companion"], default=None, help="仅生成指定人设")
+    parser.add_argument("--chime-only", action="store_true", help="仅生成零延迟 P0 战术预警提示音（无需 API Key）")
     args = parser.parse_args()
 
-    total = generate_cache(Path(args.cache_dir), args.persona)
+    cache_dir = Path(args.cache_dir)
+    chime = ensure_alert_chime(cache_dir / ALERT_CHIME_FILENAME)
+    print(f"[OK] {chime.name} (本地战术提示音)")
+    if args.chime_only:
+        return
+    total = generate_cache(cache_dir, args.persona)
     print(f"完成，共生成 {total} 条 P0 预录语音。")
 
 

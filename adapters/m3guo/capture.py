@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sys
+import time
 from typing import Any
 
 
@@ -69,22 +70,63 @@ class ScreenCapturer:
     支持两种模式：
     - window_title 非空且在 Windows 下找到对应窗口：只抓游戏客户区（窗口化游戏也能按 2560x1440 等真实分辨率标定）；
     - 否则回退为抓取整块 monitor_index 显示器画面。
+
+    性能优化：
+    - 缓存匹配到的游戏窗口句柄 hwnd，避免每帧调用 EnumWindows；
+    - 游戏窗口最小化时置 `is_minimized=True` 并直接跳过抓屏（0% 抓屏开销）；
+    - 提供 `grab_normalized_region()` 支持对局快通道只抓小地图/血条小区域（像素带宽降低 ~96%）。
     """
 
     def __init__(self, monitor_index: int = 1, window_title: str = "") -> None:
         self._monitor_index = monitor_index
         self._window_title = window_title.strip()
         self._sct: Any = None
+        self._cached_hwnd: int = 0
+        self._last_hwnd_scan: float = 0.0
         self.last_region: dict[str, int] | None = None
+        self.is_minimized: bool = False
 
-    def _find_window_region(self) -> dict[str, int] | None:
-        if not self._window_title or sys.platform != "win32":
-            return None
+    def _window_region_from_hwnd(self, hwnd: int) -> dict[str, int] | None:
         import ctypes
         import ctypes.wintypes as wt
 
         user32 = ctypes.windll.user32
-        found: list[tuple[int, dict[str, int]]] = []
+        if not hwnd or not user32.IsWindow(hwnd) or not user32.IsWindowVisible(hwnd):
+            return None
+        if user32.IsIconic(hwnd):
+            self.is_minimized = True
+            return None
+        rc = wt.RECT()
+        user32.GetClientRect(hwnd, ctypes.byref(rc))
+        pt = wt.POINT(0, 0)
+        user32.ClientToScreen(hwnd, ctypes.byref(pt))
+        w, h = rc.right - rc.left, rc.bottom - rc.top
+        if w > 100 and h > 100:
+            self.is_minimized = False
+            return {"left": pt.x, "top": pt.y, "width": w, "height": h}
+        return None
+
+    def _find_window_region(self) -> dict[str, int] | None:
+        if not self._window_title or sys.platform != "win32":
+            self.is_minimized = False
+            return None
+        import ctypes
+        import ctypes.wintypes as wt
+
+        # 快路径：直接复查缓存的 hwnd，避免每帧 EnumWindows
+        if self._cached_hwnd:
+            cached = self._window_region_from_hwnd(self._cached_hwnd)
+            if cached is not None or self.is_minimized:
+                return cached
+            self._cached_hwnd = 0
+
+        now = time.monotonic()
+        if (now - self._last_hwnd_scan) < 2.0 and not self._cached_hwnd:
+            return None
+        self._last_hwnd_scan = now
+
+        user32 = ctypes.windll.user32
+        found: list[tuple[int, int, dict[str, int], bool]] = []
         target = self._window_title.lower()
 
         @ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
@@ -98,34 +140,82 @@ class ScreenCapturer:
             user32.GetWindowTextW(hwnd, buf, n + 1)
             if target not in buf.value.lower():
                 return True
+            if user32.IsIconic(hwnd):
+                found.append((0, int(hwnd), {"left": 0, "top": 0, "width": 0, "height": 0}, True))
+                return True
             rc = wt.RECT()
             user32.GetClientRect(hwnd, ctypes.byref(rc))
             pt = wt.POINT(0, 0)
             user32.ClientToScreen(hwnd, ctypes.byref(pt))
             w, h = rc.right - rc.left, rc.bottom - rc.top
             if w > 100 and h > 100:
-                found.append((w * h, {"left": pt.x, "top": pt.y, "width": w, "height": h}))
+                found.append((w * h, int(hwnd), {"left": pt.x, "top": pt.y, "width": w, "height": h}, False))
             return True
 
         user32.EnumWindows(_enum, 0)
         if not found:
+            self.is_minimized = False
             return None
         found.sort(key=lambda item: item[0], reverse=True)
-        return found[0][1]
+        _area, hwnd, rect, minimized = found[0]
+        self._cached_hwnd = hwnd
+        self.is_minimized = minimized
+        return None if minimized else rect
 
-    def grab(self) -> Any:
+    def _ensure_sct(self) -> tuple[Any, Any]:
         try:
             import mss
             import numpy as np
         except ImportError as exc:
             raise RuntimeError("实时抓屏需要安装可选依赖：pip install -e '.[vision]'") from exc
-
         if self._sct is None:
             factory = getattr(mss, "MSS", None) or mss.mss
             self._sct = factory()
+        return self._sct, np
+
+    def _resolve_base_region(self, sct: Any) -> dict[str, int] | None:
         region = self._find_window_region() if self._window_title else None
+        if self.is_minimized:
+            return None
         if region is None:
-            region = dict(self._sct.monitors[self._monitor_index])
+            region = dict(sct.monitors[self._monitor_index])
         self.last_region = region
-        raw = self._sct.grab(region)
-        return np.array(raw)[:, :, :3]  # BGRA -> BGR
+        return region
+
+    @staticmethod
+    def _raw_to_bgr(raw: Any, np: Any) -> Any:
+        # 减少一次全帧 BGRA 数组拷贝：直接从 buffer 切片取 3 通道并复制紧凑 BGR
+        bgra = np.frombuffer(raw.bgra, dtype=np.uint8).reshape((raw.height, raw.width, 4))
+        return np.ascontiguousarray(bgra[:, :, :3])
+
+    def grab(self) -> Any:
+        sct, np = self._ensure_sct()
+        region = self._resolve_base_region(sct)
+        if region is None:
+            return None
+        raw = sct.grab(region)
+        return self._raw_to_bgr(raw, np)
+
+    def grab_normalized_region(self, region: dict[str, float]) -> Any:
+        """只抓取游戏窗口内的单个归一化 ROI 子区域（大幅减少内存与抓屏带宽）。"""
+        sct, np = self._ensure_sct()
+        base = self._resolve_base_region(sct)
+        if base is None:
+            return None
+        bw, bh = base["width"], base["height"]
+        left = base["left"] + max(0, int(bw * region["x"]))
+        top = base["top"] + max(0, int(bh * region["y"]))
+        right = base["left"] + min(bw, int(bw * (region["x"] + region["w"])))
+        bottom = base["top"] + min(bh, int(bh * (region["y"] + region["h"])))
+        if right <= left or bottom <= top:
+            return None
+        raw = sct.grab({"left": left, "top": top, "width": right - left, "height": bottom - top})
+        return self._raw_to_bgr(raw, np)
+
+    def close(self) -> None:
+        if self._sct is not None:
+            try:
+                self._sct.close()
+            except Exception:
+                pass
+            self._sct = None

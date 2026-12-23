@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 AI_KB_PATH = Path(__file__).resolve().parent / "ai_kb" / "m3_ai_kb.json"
+AI_KB_DIR = AI_KB_PATH.parent
 MAIN_MAP_ID = "DT26"  # 娱乐*三国无双
 
 _ROLE_LANES: dict[str, tuple[str, ...]] = {
@@ -58,6 +60,25 @@ def _norm(name: str) -> str:
     return str(name or "").replace("＊", "*").replace(" ", "").strip()
 
 
+def clean_text(text: str) -> str:
+    """清理官方静态数据里的内部资源路径、占位符和多余空行，适合展示与语音播报。"""
+    s = str(text or "")
+    s = re.sub(r"pUI/[^\s|]+\|e?", "", s)
+    s = s.replace("<CastTime>", "短暂").replace("<EffectTime>", "一定")
+    s = re.sub(r"<[^>]+>", "", s)
+    s = re.sub(r"[ \t]*\n[ \t]*", "\n", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
+def _compact_one_line(text: str, max_len: int = 120) -> str:
+    s = clean_text(text).replace("\n", "，")
+    s = re.sub(r"，{2,}", "，", s).strip("， ")
+    if len(s) > max_len:
+        s = s[:max_len].rstrip("，； ") + "…"
+    return s
+
+
 def load_ai_kb() -> dict[str, Any]:
     """加载整合后的资料库（按文件 mtime 缓存；缺失时返回空 dict 并安静降级）。"""
     try:
@@ -71,6 +92,14 @@ def load_ai_kb() -> dict[str, Any]:
         except Exception:
             _cached["kb"] = {}
     return _cached["kb"]
+
+
+def release_cache() -> bool:
+    """释放常驻内存的原始 JSON 资料库（约 10~18MB）；下次查询时自动按需重新加载。"""
+    had = bool(_cached.get("kb"))
+    _cached["kb"] = {}
+    _cached["mtime"] = None
+    return had
 
 
 def has_data() -> bool:
@@ -116,6 +145,72 @@ def item_price(name: str) -> int | None:
     return price if price > 0 else None
 
 
+_ITEM_ALIASES: dict[str, str] = {
+    "跳石": "瞬移*疾电靴",
+    "飞鞋": "瞬移*飞云履",
+    "红甲": "赤红*不屈巨枪",
+    "bkb": "御魔*青钢枪",
+    "青钢枪": "御魔*青钢枪",
+    "盘龙枪": "御魔*盘龙枪",
+    "刃盾": "真*无双刃盾",
+    "碎甲锥": "破防*碎甲之锥",
+    "钢盾": "格挡*无双钢盾",
+}
+
+
+def get_item(name: str) -> tuple[str, dict[str, Any]] | None:
+    """按装备名或玩家常用简称（如 跳石/红甲/BKB）查找 DT26 装备信息。"""
+    items = load_ai_kb().get("items") or {}
+    key = _norm(name)
+    alias_target = _ITEM_ALIASES.get(key.lower()) or _ITEM_ALIASES.get(key)
+    if alias_target and alias_target in items:
+        return alias_target, items[alias_target]
+    if key in items:
+        return key, items[key]
+    for k, v in items.items():
+        if key and len(key) >= 2 and key in k:
+            return k, v
+    return None
+
+
+def item_brief(name: str) -> str:
+    """单件 DT26 装备简洁说明（价格 + 定位 + 清理后的属性/效果摘要）。"""
+    found = get_item(name)
+    if not found:
+        return ""
+    disp, info = found
+    price = int(info.get("price") or 0)
+    pos = "/".join(info.get("positions") or []) or "通用"
+    price_txt = f"{price}金币" if price > 0 else "合成卷轴/特殊"
+    desc = _compact_one_line(info.get("desc") or "", max_len=110)
+    return f"{disp}（{pos}，{price_txt}）：{desc}" if desc else f"{disp}（{pos}，{price_txt}）"
+
+
+def load_news_entries(filename: str) -> list[dict[str, Any]]:
+    """读取 recommend-maps.json / recommend-strategies.json 中有实质摘要的条目。"""
+    path = AI_KB_DIR / filename
+    if not path.exists():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return []
+    out: list[dict[str, Any]] = []
+    for row in raw.get("news") or []:
+        summary = clean_text(row.get("Summary") or "")
+        if len(summary) < 30:
+            continue
+        out.append(
+            {
+                "title": str(row.get("Title") or "").strip(),
+                "subtitle": str(row.get("Subtitle") or "").strip(),
+                "tag": str(row.get("Tag") or row.get("MapName") or "").strip(),
+                "summary": summary,
+            }
+        )
+    return out
+
+
 def _best_row(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     if not rows:
         return None
@@ -146,13 +241,33 @@ def select_build(hero: str, role: str = "", lane: str = "") -> dict[str, Any] | 
 
     chosen: dict[str, Any] | None = None
     chosen_lane = ""
+    # 第一轮：按角色首选分路顺序找与伤害类型完全一致的最佳套装
     for ln in order:
         rows = lanes.get(ln) or []
         matched = [r for r in rows if want_damage and r.get("damage") == want_damage]
-        pick = _best_row(matched) or (_best_row(rows) if ln == order[-1] else None)
+        pick = _best_row(matched)
         if pick is not None:
             chosen, chosen_lane = pick, ln
             break
+    # 第二轮：若所有分路都没有匹配 want_damage 的套装（如定位标签误差或无指定 role），
+    # 优先选评分最高的主流分路套装，避免跌落到 order[-1]（如冷门辅助套）
+    if chosen is None:
+        if lane and lane in lanes:
+            pick = _best_row(lanes.get(lane) or [])
+            if pick is not None:
+                chosen, chosen_lane = pick, lane
+        if chosen is None:
+            best_score = -1.0
+            best_rank = 999
+            for ln in order:
+                pick = _best_row(lanes.get(ln) or [])
+                if pick is None:
+                    continue
+                sc = float(pick.get("score") or 0)
+                rk = int(pick.get("rank") or 99)
+                if (sc, -rk) > (best_score, -best_rank):
+                    best_score, best_rank = sc, rk
+                    chosen, chosen_lane = pick, ln
     if chosen is None:
         return None
     items = [str(x) for x in (chosen.get("items") or []) if str(x).strip()]
@@ -176,9 +291,9 @@ def hero_skill_text(name: str) -> str:
     for s in skills:
         key = str(s.get("key") or "")
         nm = str(s.get("name") or "")
-        desc = str(s.get("desc") or "").replace("\n", " ").strip()
+        desc = _compact_one_line(s.get("desc") or "", max_len=50)
         if nm:
-            parts.append(f"{key}={nm}（{desc[:46]}）" if desc else f"{key}={nm}")
+            parts.append(f"{key}={nm}（{desc}）" if desc else f"{key}={nm}")
     order_txt = f"加点顺序{order}；" if order else ""
     return order_txt + "；".join(parts)
 
@@ -340,12 +455,16 @@ def recommend_draft_picks(
     return scored[: max(1, top_n)]
 
 
+_DRAFT_LINE_COUNTER = 0
+
+
 def draft_pick_line(
     available: list[str],
     picked_ally: list[str] | None = None,
     picked_enemy: list[str] | None = None,
 ) -> tuple[str, list[tuple[str, float, str]]]:
-    """本地选人建议一句话 + 打分列表（只在 available 里）。"""
+    """本地选人建议一句话 + 打分列表（只在 available 里，轮换自然表达避免重复）。"""
+    global _DRAFT_LINE_COUNTER
     picks = recommend_draft_picks(available, picked_ally, picked_enemy)
     if not picks:
         return "选人阶段，等我认全头像再给你推荐。", picks
@@ -354,8 +473,14 @@ def draft_pick_line(
     _needs, lane_label, need_desc = _ally_needs(ally, enemy)
     pick, _score, reason = picks[0]
     alt = picks[1][0] if len(picks) > 1 else ""
-    enemy_txt = f"，对面有{'、'.join(picked_enemy[:3])}" if picked_enemy else ""
-    line = f"我们{lane_label}{need_desc}，头像亮着的里面{pick}不错（{reason}）"
-    if alt:
-        line += f"，备选{alt}"
-    return line + f"{enemy_txt}，可以选它！", picks
+    enemy_txt = f"，对面有{'、'.join(enemy[:3])}" if enemy else ""
+    alt_txt = f"，备选{alt}" if alt else ""
+    variants = (
+        f"我们{lane_label}{need_desc}，头像亮着的里面{pick}不错（{reason}）{alt_txt}{enemy_txt}，可以选它！",
+        f"看阵容咱{lane_label}{need_desc}，推荐直接拿{pick}（{reason}）{alt_txt}{enemy_txt}。",
+        f"这把{lane_label}正好{need_desc}，{pick}很合适（{reason}）{alt_txt}{enemy_txt}，想稳就选它。",
+        f"可选池里{pick}最贴合，帮我们补{lane_label}{need_desc}（{reason}）{alt_txt}{enemy_txt}。",
+    )
+    line = variants[_DRAFT_LINE_COUNTER % len(variants)]
+    _DRAFT_LINE_COUNTER += 1
+    return line, picks

@@ -22,6 +22,11 @@ def _parse_scalar(raw: str) -> Any:
         return False
     if low in ("null", "none"):
         return None
+    if (val.startswith("[") and val.endswith("]")):
+        inner = val[1:-1].strip()
+        if not inner:
+            return []
+        return [_parse_scalar(part) for part in inner.split(",")]
     try:
         if "." in val:
             return float(val)
@@ -61,6 +66,11 @@ def _fallback_parse(text: str) -> dict[str, Any]:
             stack.pop()
         current = stack[-1][1]
 
+        if content.startswith("- "):
+            # 正常列表项已在上一级 rest == "" 的预看分支中被消费，跳过孤立项
+            i += 1
+            continue
+
         if ":" not in content:
             i += 1
             continue
@@ -85,6 +95,36 @@ def _fallback_parse(text: str) -> dict[str, Any]:
             current[key] = "\n".join(block_lines).strip()
             continue
         if rest == "":
+            # 预看下一条非空行判断是列表还是嵌套映射
+            j = i + 1
+            is_list = False
+            while j < len(lines):
+                nxt_clean = _strip_comment(lines[j])
+                if not nxt_clean.strip():
+                    j += 1
+                    continue
+                nxt_indent = len(lines[j]) - len(lines[j].lstrip(" "))
+                if nxt_indent > indent and nxt_clean.strip().startswith("- "):
+                    is_list = True
+                break
+            if is_list:
+                items: list[Any] = []
+                current[key] = items
+                list_indent = indent
+                i += 1
+                while i < len(lines):
+                    nxt_raw = lines[i]
+                    nxt_clean = _strip_comment(nxt_raw)
+                    if not nxt_clean.strip():
+                        i += 1
+                        continue
+                    nxt_indent = len(nxt_raw) - len(nxt_raw.lstrip(" "))
+                    nxt_content = nxt_clean.strip()
+                    if nxt_indent <= list_indent or not nxt_content.startswith("- "):
+                        break
+                    items.append(_parse_scalar(nxt_content[2:]))
+                    i += 1
+                continue
             child: dict[str, Any] = {}
             current[key] = child
             stack.append((indent, child))

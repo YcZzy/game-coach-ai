@@ -25,9 +25,20 @@ class AppConfig:
         }
     )
     llm: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "base_url": "", "api_key": "", "model": "qwen-flash", "timeout_sec": 8.0})
-    tts: dict[str, Any] = field(default_factory=lambda: {"backend": "console", "cache_dir": "voice/emergency_cache", "play_audio": False, "model": "qwen3-tts-flash"})
-    asr: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "base_url": "", "api_key": "", "model": "qwen3-asr-flash", "vad_threshold": 0.025, "min_speech_ms": 250, "trigger_mode": "vad", "ptt_key": "F8"})
+    tts: dict[str, Any] = field(default_factory=lambda: {"backend": "console", "cache_dir": "voice/emergency_cache", "play_audio": False, "model": "qwen3-tts-flash", "p0_mode": "cache_first"})
+    asr: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "base_url": "", "api_key": "", "model": "qwen3-asr-flash", "vad_threshold": 0.025, "min_speech_ms": 250, "trigger_mode": "ptt", "ptt_key": "F8"})
     ui_bridge: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "ws_url": "ws://127.0.0.1:12393/client-ws", "protocol_mode": "open_llm_vtuber", "reconnect_interval_sec": 10.0, "local_pet": True})
+    performance: dict[str, Any] = field(
+        default_factory=lambda: {
+            "low_priority": True,
+            "roi_capture": True,
+            "idle_fps": 0.4,
+            "draft_fps": 0.6,
+            "release_draft_memory": True,
+            "frame_diff_skip": True,
+            "trim_memory_on_idle": True,
+        }
+    )
     storage: dict[str, Any] = field(default_factory=lambda: {"memory_db": "data/memory.db", "kb_db": "data/kb.db"})
 
 
@@ -54,5 +65,6 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         tts={**defaults.tts, **(raw.get("tts") or {})},
         asr={**defaults.asr, **(raw.get("asr") or {})},
         ui_bridge={**defaults.ui_bridge, **(raw.get("ui_bridge") or {})},
+        performance={**defaults.performance, **(raw.get("performance") or {})},
         storage={**defaults.storage, **(raw.get("storage") or {})},
     )

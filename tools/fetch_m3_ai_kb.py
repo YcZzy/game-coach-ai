@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as cf
 import json
+import re
 import time
 import urllib.request
 from datetime import datetime
@@ -53,19 +54,15 @@ def _fetch_json(rel: str, dest: Path, force: bool, retries: int = 3) -> dict:
     raise RuntimeError(f"下载失败 {url}: {last}")
 
 
-def _fetch_remote(rel: str, retries: int = 3) -> dict:
-    """直接下载并解析 JSON（不落盘，用于 145 个英雄 atlas 的临时数据）。"""
-    url = f"{BASE}/{rel}"
-    last: Exception | None = None
-    for attempt in range(retries):
-        try:
-            req = urllib.request.Request(url, headers=HEADERS)
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                return json.loads(resp.read().decode("utf-8-sig"))
-        except Exception as exc:  # noqa: BLE001
-            last = exc
-            time.sleep(0.5 * (attempt + 1))
-    raise RuntimeError(f"下载失败 {url}: {last}")
+def _clean_text(text: str) -> str:
+    """清理官方静态数据中的内部资源路径、模板占位符与多余空行。"""
+    s = str(text or "")
+    s = re.sub(r"pUI/[^\s|]+\|e?", "", s)
+    s = s.replace("<CastTime>", "短暂").replace("<EffectTime>", "一定")
+    s = re.sub(r"<[^>]+>", "", s)
+    s = re.sub(r"[ \t]*\n[ \t]*", "\n", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
 
 
 def _fetch_remote(rel: str, retries: int = 3) -> dict:
@@ -139,8 +136,8 @@ def _slim_atlas(data: dict) -> dict:
                 "type": s.get("skillType") or "",
                 "cd": s.get("cd") or "",
                 "cost": s.get("cost") or "",
-                "desc": s.get("description") or "",
-                "learn": s.get("learnDesc") or "",
+                "desc": _clean_text(s.get("description") or ""),
+                "learn": _clean_text(s.get("learnDesc") or ""),
             }
             for s in (skills.get("list") or [])
         ],
@@ -204,7 +201,7 @@ def build_compact(atlas_map: dict[str, dict] | None = None) -> dict:
             items[row["Name"]] = {
                 "price": row.get("Price") or 0,
                 "positions": row.get("positions") or [],
-                "desc": row.get("ItemDesc") or "",
+                "desc": _clean_text(row.get("ItemDesc") or ""),
             }
 
     compact = {

@@ -6,7 +6,7 @@ persona: bro           # bro | coach | companion
 vision:
   fast_fps: 2.5        # 快通道：小地图、血量、灰屏状态
   slow_interval_sec: 2.5  # 慢通道：时钟、KDA、经济 OCR
-  roi_profile: "default"
+  roi_profile: "firstperson_2560x1440"  # 可选：default | firstperson_2560x1440 | tools/auto_calibrate.py 生成的新配置
   capture_mode: "window"   # window=只抓游戏窗口客户区（推荐，窗口化也可用）；monitor=抓整块显示器
   window_title: "梦三国2"   # 按窗口标题模糊匹配
   monitor_index: 1         # capture_mode=monitor 时使用
@@ -41,6 +41,7 @@ tts:
   play_audio: true
   api_key: ""                 # 留空时自动读取 llm.api_key 或环境变量 DASHSCOPE_API_KEY
   model: "qwen3-tts-flash"
+  p0_mode: "hybrid"           # cache_first=纯预录通用 P0 秒播 | hybrid=先秒播 0.14s 提示音再动态报出具体英雄名/血量
 
 # Windows 麦克风免提语音识别配置（纯标准库 HTTP 直连百炼 Qwen3-ASR-Flash）
 asr:
@@ -61,6 +62,16 @@ ui_bridge:
   protocol_mode: "open_llm_vtuber"
   reconnect_interval_sec: 10.0  # 连接失败后的重试节流间隔，避免每条播报都阻塞等待
   local_pet: true  # 内置桌面宠物窗口（无需安装 Open-LLM-VTuber 即可看到角色与语音气泡）
+
+# 性能与低内存策略（最小化对游戏帧率与内存的影响）
+performance:
+  low_priority: true          # 将助手自身设为低优先级（仅作用自身进程，绝不碰游戏进程）
+  roi_capture: true           # 对局快通道只抓小地图+血条小区域（带宽降低 ~96%）
+  idle_fps: 0.4               # 大厅/房间/结算界面低频采样（省 CPU）
+  draft_fps: 0.6              # 选英雄界面中频采样
+  release_draft_memory: true  # 离开选人界面即释放头像模板内存（约 15~25MB）
+  frame_diff_skip: true       # 小地图/血条画面未变化时跳过重复检测
+  trim_memory_on_idle: true   # 离开选人/对局结束时主动 GC 并建议系统回收工作集
 
 # SQLite 持久化路径（相对项目根目录；运行期数据目录）
 storage:

@@ -15,14 +15,22 @@ from core.events import EventPriority, GameEvent
 
 
 class EventPriorityQueue:
-    """带冷却去重和抢占标记的优先级队列。"""
+    """带冷却去重、抢占标记与激战静默窗口的优先级队列。"""
 
-    def __init__(self, max_size: int = 8) -> None:
+    def __init__(self, max_size: int = 8, emergency_quiet_sec: float = 0.0) -> None:
         self._max_size = max(1, max_size)
         self._heap: list[tuple[int, float, int, GameEvent]] = []
         self._seq = 0
         self._last_emitted: dict[str, float] = {}
+        self._quiet_until: float = 0.0
+        self._emergency_quiet_sec = max(0.0, float(emergency_quiet_sec))
         self.dropped_count = 0
+
+    def _prune_cooldowns(self, now: float, max_age_sec: float = 300.0) -> None:
+        if len(self._last_emitted) <= 64:
+            return
+        cutoff = now - max_age_sec
+        self._last_emitted = {k: v for k, v in self._last_emitted.items() if v >= cutoff}
 
     def push(self, event: GameEvent, now: float | None = None) -> tuple[bool, bool]:
         """尝试入队。
@@ -33,6 +41,15 @@ class EventPriorityQueue:
             - should_interrupt: 是否应该打断当前正在播报的语音
         """
         ts = event.timestamp if now is None else now
+        # P0 紧急预警后的短静默窗口：抑制低优先级 P2/P3 废话，避免激战时干扰玩家
+        if (
+            self._emergency_quiet_sec > 0.0
+            and ts < self._quiet_until
+            and int(event.priority) >= int(EventPriority.P2_ADVICE)
+        ):
+            self.dropped_count += 1
+            return False, False
+
         key = event.key()
         last = self._last_emitted.get(key)
         if last is not None and (ts - last) < event.cooldown_sec:
@@ -42,6 +59,7 @@ class EventPriorityQueue:
         self._seq += 1
         heapq.heappush(self._heap, (int(event.priority), ts, self._seq, event))
         self._last_emitted[key] = ts
+        self._prune_cooldowns(ts)
 
         if len(self._heap) > self._max_size:
             # 淘汰优先级最低（数字最大）的事件
@@ -51,6 +69,8 @@ class EventPriorityQueue:
             self.dropped_count += 1
 
         should_interrupt = event.priority == EventPriority.P0_EMERGENCY
+        if should_interrupt and self._emergency_quiet_sec > 0.0:
+            self._quiet_until = max(self._quiet_until, ts + self._emergency_quiet_sec)
         return True, should_interrupt
 
     def pop(self) -> GameEvent | None:
@@ -64,6 +84,7 @@ class EventPriorityQueue:
 
     def reset_cooldowns(self) -> None:
         self._last_emitted.clear()
+        self._quiet_until = 0.0
 
     def __len__(self) -> int:
         return len(self._heap)

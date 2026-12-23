@@ -126,17 +126,20 @@ class VtuberBridgeClient:
         self.window_mode = "desktop_companion"
         self.connected = False
         self.history: list[BridgeMessage] = []
+        self._max_history = 200
         self._ws: Any = None
         self._next_connect_ts = 0.0
         self._reader_stop = threading.Event()
         self._reader: threading.Thread | None = None
+        self._lock = threading.RLock()
         # 内置桌宠/其它本地订阅者：不依赖外部 WebSocket 服务，桥接消息照常送达
         self._listeners: list[Any] = []
 
     def add_listener(self, callback: Any) -> None:
         """注册本地消息监听器：callback(msg_type: str, payload: dict) -> None。"""
-        if callback not in self._listeners:
-            self._listeners.append(callback)
+        with self._lock:
+            if callback not in self._listeners:
+                self._listeners.append(callback)
 
     def connect(self) -> bool:
         """连接 WebSocket 服务（优先 websockets 库，其次内置纯标准库 ws:// 客户端）。
@@ -145,36 +148,37 @@ class VtuberBridgeClient:
         """
         if not self.enabled:
             return False
-        now = time.monotonic()
-        if now < self._next_connect_ts:
-            return False
-        try:
-            from websockets.sync.client import connect as ws_connect
+        with self._lock:
+            now = time.monotonic()
+            if now < self._next_connect_ts:
+                return False
+            try:
+                from websockets.sync.client import connect as ws_connect
 
-            self._ws = ws_connect(self.ws_url, open_timeout=1.5)
-            self.connected = True
-            self._next_connect_ts = 0.0
-            self._start_reader()
-            return True
-        except ImportError:
-            pass
-        except Exception:
-            self._ws = None
-            self.connected = False
-            self._next_connect_ts = now + self.reconnect_interval_sec
-            return False
+                self._ws = ws_connect(self.ws_url, open_timeout=1.5)
+                self.connected = True
+                self._next_connect_ts = 0.0
+                self._start_reader()
+                return True
+            except ImportError:
+                pass
+            except Exception:
+                self._ws = None
+                self.connected = False
+                self._next_connect_ts = now + self.reconnect_interval_sec
+                return False
 
-        try:
-            self._ws = _MinimalWsClient(self.ws_url, timeout=1.5)
-            self.connected = True
-            self._next_connect_ts = 0.0
-            self._start_reader()
-            return True
-        except Exception:
-            self._ws = None
-            self.connected = False
-            self._next_connect_ts = now + self.reconnect_interval_sec
-            return False
+            try:
+                self._ws = _MinimalWsClient(self.ws_url, timeout=1.5)
+                self.connected = True
+                self._next_connect_ts = 0.0
+                self._start_reader()
+                return True
+            except Exception:
+                self._ws = None
+                self.connected = False
+                self._next_connect_ts = now + self.reconnect_interval_sec
+                return False
 
     def _start_reader(self) -> None:
         old = self._reader
@@ -198,26 +202,31 @@ class VtuberBridgeClient:
                 continue
             except Exception:
                 break
-        if ws is self._ws and not stop_event.is_set():
-            self.connected = False
+        with self._lock:
+            if ws is self._ws and not stop_event.is_set():
+                self.connected = False
 
     def ensure_connected(self) -> bool:
-        if self.connected and self._ws is not None:
-            return True
+        with self._lock:
+            if self.connected and self._ws is not None:
+                return True
         return self.connect()
 
     def disconnect(self) -> None:
-        self._reader_stop.set()
-        if self._ws is not None:
+        with self._lock:
+            self._reader_stop.set()
+            ws = self._ws
+            self._ws = None
+            reader = self._reader
+            self._reader = None
+            self.connected = False
+        if ws is not None:
             try:
-                self._ws.close()
+                ws.close()
             except Exception:
                 pass
-            self._ws = None
-        if self._reader is not None and self._reader.is_alive():
-            self._reader.join(timeout=1.0)
-        self._reader = None
-        self.connected = False
+        if reader is not None and reader.is_alive():
+            reader.join(timeout=1.0)
 
     def _build_wire_message(self, msg_type: str, payload: dict[str, Any]) -> dict[str, Any]:
         if self.protocol_mode == "open_llm_vtuber":
@@ -231,18 +240,28 @@ class VtuberBridgeClient:
     def _emit(self, msg_type: str, payload: dict[str, Any]) -> BridgeMessage:
         wire = self._build_wire_message(msg_type, payload)
         msg = BridgeMessage(type=msg_type, payload=payload, wire=wire)
-        self.history.append(msg)
+        with self._lock:
+            self.history.append(msg)
+            if len(self.history) > self._max_history:
+                del self.history[: len(self.history) - self._max_history]
+            listeners = list(self._listeners)
 
-        for listener in list(self._listeners):
+        for listener in listeners:
             try:
                 listener(msg_type, payload)
             except Exception:
                 pass
 
-        if self.enabled and self.ensure_connected() and self._ws is not None:
-            try:
-                self._ws.send(msg.to_json())
-            except Exception:
+        if self.enabled and self.ensure_connected():
+            send_failed = False
+            with self._lock:
+                ws = self._ws
+                if ws is not None:
+                    try:
+                        ws.send(msg.to_json())
+                    except Exception:
+                        send_failed = True
+            if send_failed:
                 self.disconnect()
         elif self.enabled:
             print(f"[UI_BRIDGE:{self.protocol_mode}:{msg_type}] {msg.to_json()}")
@@ -284,3 +303,39 @@ class VtuberBridgeClient:
     def push_interrupt(self) -> BridgeMessage:
         """通知桌宠立即停止当前动作与语音。"""
         return self._emit("interrupt", {"reason": "p0_or_user_speech"})
+
+    def sync_status(
+        self,
+        *,
+        screen_label: str = "",
+        muted: bool = False,
+        verbosity: str = "full",
+        timer_text: str = "",
+        ram_mb: float = 0.0,
+    ) -> BridgeMessage:
+        """同步紧凑状态栏信息（界面/静音/密度/动态计时/内存）给桌宠。"""
+        return self._emit(
+            "status_update",
+            {
+                "screen": screen_label,
+                "muted": bool(muted),
+                "verbosity": str(verbosity),
+                "timer": str(timer_text),
+                "ram_mb": round(float(ram_mb), 1),
+            },
+        )
+
+    def sync_highlight(self, event_type: str, text: str) -> BridgeMessage:
+        """推送鹅次元风格“高光时刻”卡片与喝彩动效。"""
+        return self._emit(
+            "highlight",
+            {"event_type": str(event_type), "text": str(text)},
+        )
+
+    def sync_mic_state(self, state: str) -> BridgeMessage:
+        """同步麦克风状态：idle | listening | thinking。"""
+        return self._emit("mic_state", {"state": str(state)})
+
+    def sync_pet_visibility(self, collapsed: bool) -> BridgeMessage:
+        """折叠或展开桌宠（对局不想遮挡时一键收起）。"""
+        return self._emit("pet_visibility", {"collapsed": bool(collapsed)})

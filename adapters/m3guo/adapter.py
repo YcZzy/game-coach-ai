@@ -24,6 +24,7 @@ from adapters.m3guo.rules import M3GuoRuleEngine
 from adapters.m3guo.screen_state import (
     ScreenState,
     ScreenStateTracker,
+    classify_match_result,
     classify_screen_text_with_matches,
     screen_label,
 )
@@ -100,6 +101,8 @@ class M3GuoAdapter(GameAdapter):
         slow_interval_sec: float = 2.5,
         rules_config: dict[str, Any] | None = None,
         async_ocr: bool = False,
+        release_draft_memory: bool = True,
+        frame_diff_skip: bool = True,
     ) -> None:
         self.regions = load_roi_profile(roi_profile)
         self.slow_interval_sec = slow_interval_sec
@@ -111,10 +114,14 @@ class M3GuoAdapter(GameAdapter):
         self.ocr = OcrReader()
         self.rules = M3GuoRuleEngine(rules_config)
         self.async_ocr = async_ocr
+        self.release_draft_memory = bool(release_draft_memory)
+        self.frame_diff_skip = bool(frame_diff_skip)
         self._last_slow_ts = -999.0
         self._match_time_sec = 0.0
         self._kda = (0, 0, 0)
         self._kda_pending: tuple[int, int, int] | None = None
+        self._death_streak = 0
+        self._kda_primed_for_streak = False
         self._gold = 0
         self._team_kills: int | None = None
         self._hp_ratio = 1.0
@@ -122,7 +129,9 @@ class M3GuoAdapter(GameAdapter):
         self._player_hero = ""
         self._vision_warned = False
         self._frame_lock = threading.Lock()
+        self._state_lock = threading.RLock()
         self._latest_frame: Any = None
+        self._current_ts: float | None = None
         self._slow_stop = threading.Event()
         self._slow_thread: threading.Thread | None = None
         self._next_due: dict[str, float] = {}
@@ -136,6 +145,8 @@ class M3GuoAdapter(GameAdapter):
         self._in_match = False
         # 最近一次对局时钟 OCR 是否成功；对局时钟读不到说明已回到大厅/结算，血量条不可再采信
         self._clock_ok = True
+        # 结算界面 OCR 识别到的胜负结果（win | loss | draw | unknown）
+        self._last_match_result = "unknown"
         # 当前界面（城镇/房间等待/选英雄/对局/结算），供日志与语音问答的状态上下文使用
         self._screen_tracker = ScreenStateTracker(confirm_hits=2, unknown_confirm_hits=3)
         # 选英雄界面分析（可选池/禁用/阵容），仅在处于选英雄界面时后台刷新
@@ -144,6 +155,11 @@ class M3GuoAdapter(GameAdapter):
         self._draft_next_due = 0.0
         # 对局中已识别到的敌方英雄（选人阶段敌方阵容 + 小地图头像识别），供出装建议/问答使用
         self._enemy_heroes: list[str] = []
+        self._owned_items: list[str] = []
+        # 快通道静态帧跳过缓存（极小字节签名）
+        self._last_minimap_sig: bytes | None = None
+        self._last_minimap_result: tuple[list[tuple[float, float]], list[str | None], list[float], tuple[float, float] | None] = ([], [], [], None)
+        self.last_frame_skipped_static = False
 
     def start(self) -> None:
         """启动后台 OCR 线程（async_ocr=True 时使用），避免慢通道阻塞快通道抓帧。"""
@@ -223,67 +239,95 @@ class M3GuoAdapter(GameAdapter):
             crop = crop_region(frame, region)
             if name == "clock":
                 val = parse_match_clock(self.ocr.read_text(crop))
-                if val is not None:
-                    self._match_time_sec = val
-                    self._clock_ok = True
-                    self._mark_field_ok(name)
-                else:
-                    self._clock_ok = False
+                with self._state_lock:
+                    if val is not None:
+                        self._match_time_sec = val
+                        self._clock_ok = True
+                        self._mark_field_ok(name)
+                    else:
+                        self._clock_ok = False
             elif name == "gold":
                 val = parse_gold(self.ocr.read_text(crop))
                 if val is not None:
-                    self._gold = val
-                    self._mark_field_ok(name)
+                    with self._state_lock:
+                        self._gold = val
+                        self._mark_field_ok(name)
             elif name == "kda":
                 txt = self.ocr.read_text(crop, upscale=int(region.get("upscale", 3)))
                 val = parse_kda(txt)
                 if val is not None:
-                    self._kda, self._kda_pending = stabilize_kda(self._kda, self._kda_pending, val)
-                    self._mark_field_ok(name)
+                    with self._state_lock:
+                        prev_kda = self._kda
+                        self._kda, self._kda_pending = stabilize_kda(self._kda, self._kda_pending, val)
+                        if self._kda != prev_kda:
+                            if self._kda_primed_for_streak:
+                                if self._kda[1] > prev_kda[1]:
+                                    self._death_streak += self._kda[1] - prev_kda[1]
+                                elif self._kda[0] > prev_kda[0]:
+                                    self._death_streak = 0
+                            self._kda_primed_for_streak = True
+                        elif not self._kda_primed_for_streak:
+                            self._kda_primed_for_streak = True
+                        self._mark_field_ok(name)
             elif name == "team_kills":
                 val = parse_team_kills(self.ocr.read_text(crop, upscale=int(region.get("upscale", 3))))
                 if val is not None:
-                    self._team_kills = val
-                    self._mark_field_ok(name)
+                    with self._state_lock:
+                        self._team_kills = val
+                        self._mark_field_ok(name)
             elif name == "hero_name":
                 txt = self.ocr.read_text(crop, upscale=int(region.get("upscale", 2)))
                 txt = "".join(ch for ch in txt if "\u4e00" <= ch <= "\u9fff")
                 if 1 <= len(txt) <= 4:
-                    self._player_hero = txt
-                    self._mark_field_ok(name)
+                    with self._state_lock:
+                        self._player_hero = txt
+                        self._mark_field_ok(name)
             elif name == "hp_text":
                 val = parse_hp(self.ocr.read_text(crop, upscale=int(region.get("upscale", 2))))
                 if val is not None:
                     cur, mx = val
-                    if "hp_bar" not in self.regions:
-                        self._is_alive = cur > 0
-                        self._hp_ratio = max(0.0, min(1.0, cur / mx))
-                    elif cur <= 0:
-                        self._is_alive = False
-                    self._mark_field_ok(name)
+                    with self._state_lock:
+                        if "hp_bar" not in self.regions:
+                            self._is_alive = cur > 0
+                            self._hp_ratio = max(0.0, min(1.0, cur / mx))
+                        elif cur <= 0:
+                            self._is_alive = False
+                        self._mark_field_ok(name)
         except Exception as exc:  # 后台线程不能因单次识别异常退出
             print(f"[M3GUO:WARN] OCR {name} 失败: {exc}")
 
-    def _mark_field_ok(self, name: str) -> None:
-        """记录某个 HUD 字段最近一次成功识别的时间（是否算对局证据由组合判定）。"""
-        self._field_ok_ts[name] = time.time()
-        self._field_gen += 1
+    def _effective_now(self, timestamp: float | None = None) -> float:
+        """同步回放/单测时复用外部传入的帧时间戳；实时异步 OCR 使用墙上时钟。"""
+        if timestamp is not None:
+            return float(timestamp)
+        if not self.async_ocr and self._current_ts is not None:
+            return self._current_ts
+        return time.time()
 
-    def _update_match_state(self) -> bool:
-        now = time.time()
-        fresh = {name for name, ts in self._field_ok_ts.items() if now - ts <= FIELD_FRESH_SEC}
+    def _mark_field_ok(self, name: str, now: float | None = None) -> None:
+        """记录某个 HUD 字段最近一次成功识别的时间（是否算对局证据由组合判定）。"""
+        with self._state_lock:
+            self._field_ok_ts[name] = self._effective_now(now)
+            self._field_gen += 1
+
+    def _update_match_state(self, now: float | None = None) -> bool:
+        ts = self._effective_now(now)
+        with self._state_lock:
+            field_ts_snap = dict(self._field_ok_ts)
+            field_gen_snap = self._field_gen
+        fresh = {name for name, fts in field_ts_snap.items() if ts - fts <= FIELD_FRESH_SEC}
         evidence = hud_match_evidence(fresh)
 
         if evidence:
-            latest = max((self._field_ok_ts.get(name, 0.0) for name in fresh), default=0.0)
+            latest = max((field_ts_snap.get(name, 0.0) for name in fresh), default=0.0)
             # 只有出现了"新的字段识别结果"才计一次命中，避免同一份旧读数被多帧重复计数
-            if self._field_gen != self._last_evidence_gen:
-                self._last_evidence_gen = self._field_gen
+            if field_gen_snap != self._last_evidence_gen:
+                self._last_evidence_gen = field_gen_snap
                 self._evidence_hits += 1
-                self._last_evidence_ts = now
+                self._last_evidence_ts = ts
             self._hud_ok_ts = latest
 
-        age = now - self._hud_ok_ts
+        age = ts - self._hud_ok_ts
         was_in_match = self._in_match
         self._in_match = update_match_presence(self._in_match, self._evidence_hits, age)
         if self._in_match:
@@ -292,7 +336,7 @@ class M3GuoAdapter(GameAdapter):
         elif was_in_match:
             self._evidence_hits = 0
             self._last_evidence_gen = -1
-        elif not evidence and (now - self._last_evidence_ts) > FIELD_FRESH_SEC:
+        elif not evidence and (ts - self._last_evidence_ts) > FIELD_FRESH_SEC:
             self._evidence_hits = 0
         return self._in_match
 
@@ -310,11 +354,29 @@ class M3GuoAdapter(GameAdapter):
             detail = f"（命中关键词：{'/'.join(matches)}）" if matches else ""
             print(f"[SCREEN] 当前界面：{screen_label(new)}{detail}")
             if prev == ScreenState.HERO_SELECT and new != ScreenState.HERO_SELECT:
-                # 离开选人界面：清空选人识别结果，下一次进入重新分析
+                # 离开选人界面：清空选人识别结果，并按配置释放 144 张头像模板内存（~15-25MB）
                 self._draft_state = None
                 self._draft_next_due = 0.0
                 if self._draft_analyzer is not None:
                     self._draft_analyzer.reset_cache()
+                    if self.release_draft_memory:
+                        self._draft_analyzer = None
+
+    def release_unused_memory(self) -> None:
+        """主动释放当前非活跃阶段的视觉缓存与选人模板内存。"""
+        with self._frame_lock:
+            self._latest_frame = None
+        self._last_minimap_sig = None
+        if self.screen_state != ScreenState.HERO_SELECT and self._draft_analyzer is not None:
+            self._draft_analyzer.reset_cache()
+            self._draft_analyzer = None
+
+    def needs_slow_ocr_soon(self) -> bool:
+        """提示抓屏层当前是否临近慢通道 OCR / 界面扫描（否→可走 ROI-only 小区域抓屏）。"""
+        if not self._in_match:
+            return True
+        now = time.monotonic()
+        return any(now >= self._next_due.get(k, 0.0) - 0.15 for k in self.regions if k not in ("minimap", "hp_bar"))
 
     def _refresh_draft(self, frame: Any) -> bool:
         """选英雄界面：识别可选（亮着头像）英雄 / 双方禁用 / 双方已选，变化时打印日志。"""
@@ -327,7 +389,7 @@ class M3GuoAdapter(GameAdapter):
             prev = self._draft_state
             if prev is not None and not self._draft_analyzer.is_changed(prev.signature, sig):
                 return False
-            st = self._draft_analyzer.analyze(frame)
+            st = self._draft_analyzer.analyze(frame, precomputed_sig=sig)
             self._draft_state = st
             if getattr(st, "picks_enemy", None):
                 self.note_enemy_heroes(list(st.picks_enemy))
@@ -351,14 +413,15 @@ class M3GuoAdapter(GameAdapter):
         """记录已识别的敌方英雄名（来自选人阵容或小地图头像匹配）。"""
         if not names:
             return
-        for raw in names:
-            name = str(raw or "").replace("对面", "").replace("＊", "*").replace(" ", "").strip()
-            if not name or "号" in name or not self._ENEMY_NAME_RE.match(name):
-                continue
-            if name not in self._enemy_heroes:
-                self._enemy_heroes.append(name)
-        if len(self._enemy_heroes) > 8:
-            self._enemy_heroes = self._enemy_heroes[-8:]
+        with self._state_lock:
+            for raw in names:
+                name = str(raw or "").replace("对面", "").replace("＊", "*").replace(" ", "").strip()
+                if not name or "号" in name or not self._ENEMY_NAME_RE.match(name):
+                    continue
+                if name not in self._enemy_heroes:
+                    self._enemy_heroes.append(name)
+            if len(self._enemy_heroes) > 8:
+                self._enemy_heroes = self._enemy_heroes[-8:]
 
     def _scan_screen(self, frame: Any) -> None:
         """全屏缩略 OCR 识别非对局界面（城镇/房间等待/选英雄/结算）。"""
@@ -371,6 +434,11 @@ class M3GuoAdapter(GameAdapter):
             print(f"[SCREEN:WARN] 界面识别失败: {exc}")
             return
         raw, matches = classify_screen_text_with_matches(text)
+        if raw == ScreenState.RESULT:
+            res = classify_match_result(text)
+            if res != "unknown":
+                with self._state_lock:
+                    self._last_match_result = res
         self._observe_screen(raw, matches=matches)
 
     @property
@@ -394,31 +462,217 @@ class M3GuoAdapter(GameAdapter):
         self.tracker.reset()
         self.rules.reset()
         self._last_slow_ts = -999.0
-        self._match_time_sec = 0.0
-        self._kda = (0, 0, 0)
-        self._kda_pending = None
-        self._gold = 0
-        self._team_kills = None
-        self._hp_ratio = 1.0
-        self._is_alive = True
-        self._player_hero = ""
-        self._field_ok_ts = {}
-        self._field_gen = 0
+        with self._state_lock:
+            self._match_time_sec = 0.0
+            self._kda = (0, 0, 0)
+            self._kda_pending = None
+            self._death_streak = 0
+            self._kda_primed_for_streak = False
+            self._gold = 0
+            self._team_kills = None
+            self._hp_ratio = 1.0
+            self._is_alive = True
+            self._player_hero = ""
+            self._field_ok_ts = {}
+            self._field_gen = 0
+            self._clock_ok = True
+            self._last_match_result = "unknown"
+            self._enemy_heroes = []
+            self._owned_items = []
         self._evidence_hits = 0
         self._last_evidence_gen = -1
         self._last_evidence_ts = 0.0
         self._hud_ok_ts = -1e9
         self._in_match = False
-        self._clock_ok = True
+        self._current_ts = None
         self._screen_tracker.reset()
         self._next_due.pop("_screen_scan", None)
         self._draft_state = None
         self._draft_next_due = 0.0
-        self._enemy_heroes = []
+        self._last_minimap_sig = None
+        self._last_minimap_result = ([], [], [], None)
+        with self._frame_lock:
+            self._latest_frame = None
         if self._draft_analyzer is not None:
             self._draft_analyzer.reset_cache()
+            if self.release_draft_memory:
+                self._draft_analyzer = None
+
+    @staticmethod
+    def _minimap_signature(frame: Any, region: dict[str, float]) -> bytes | None:
+        try:
+            crop = crop_region(frame, region)
+            if crop is None or getattr(crop, "size", 0) == 0:
+                return None
+            return crop[::12, ::12].tobytes()
+        except Exception:
+            return None
+
+    def _run_minimap_detection(
+        self, frame: Any, minimap_region: dict[str, float]
+    ) -> tuple[list[tuple[float, float]], list[str | None], list[float], tuple[float, float] | None]:
+        if self.frame_diff_skip:
+            sig = self._minimap_signature(frame, minimap_region)
+            if sig is not None and sig == self._last_minimap_sig:
+                self.last_frame_skipped_static = True
+                return self._last_minimap_result
+            self._last_minimap_sig = sig
+        self.last_frame_skipped_static = False
+        markers = detect_enemy_details(frame, minimap_region)
+        visible_positions = [(m.x, m.y) for m in markers]
+        enemy_labels = [f"对面{m.hero}" if m.hero else None for m in markers]
+        enemy_scores = [float(m.hero_score) for m in markers]
+        if any(enemy_labels):
+            self.note_enemy_heroes([lb for lb in enemy_labels if lb])
+        player_pos = detect_player_marker(frame, minimap_region)
+        res = (visible_positions, enemy_labels, enemy_scores, player_pos)
+        self._last_minimap_result = res
+        return res
+
+    def process_fast_regions(
+        self,
+        *,
+        minimap_crop: Any,
+        hp_bar_crop: Any,
+        timestamp: float,
+    ) -> tuple[GameStateSnapshot, list[GameEvent]]:
+        """快通道 ROI-only 处理入口：直接消费小地图与血条裁剪图（无需抓取整屏 2560x1440）。"""
+        self.last_frame_skipped_static = False
+        self._current_ts = float(timestamp)
+        if not self._update_match_state(now=timestamp):
+            return (
+                GameStateSnapshot(
+                    game=self.game_id,
+                    timestamp=timestamp,
+                    match_time_sec=0.0,
+                    phase=GamePhase.IDLE_DESKTOP,
+                    raw_meta={"screen_state": self.screen_state.value},
+                ),
+                [],
+            )
+        full_region = {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
+        hp_cfg = self.regions.get("hp_bar")
+        if hp_cfg is not None and hp_bar_crop is not None:
+            with self._state_lock:
+                clock_ts = self._field_ok_ts.get("clock", -1e9)
+            hud_fresh = (self._effective_now(timestamp) - clock_ts) <= HUD_FRESH_SEC
+            if hud_fresh:
+                if "fill_x0" in hp_cfg and "fill_x1" in hp_cfg:
+                    w_norm = max(1e-6, float(hp_cfg["w"]))
+                    local_hp = {
+                        "x": 0.0,
+                        "y": 0.0,
+                        "w": 1.0,
+                        "h": 1.0,
+                        "fill_x0": (float(hp_cfg["fill_x0"]) - float(hp_cfg["x"])) / w_norm,
+                        "fill_x1": (float(hp_cfg["fill_x1"]) - float(hp_cfg["x"])) / w_norm,
+                    }
+                else:
+                    # 未标定 fill_x0/fill_x1 时按整块血条 ROI 边界兜底测量，避免默认配置下静默跳过血量检测
+                    local_hp = {
+                        "x": 0.0,
+                        "y": 0.0,
+                        "w": 1.0,
+                        "h": 1.0,
+                        "fill_x0": 0.0,
+                        "fill_x1": 1.0,
+                    }
+                ratio = measure_bar_ratio(hp_bar_crop, local_hp, "green")
+                if ratio is None:
+                    ratio = measure_bar_ratio(hp_bar_crop, local_hp, "red")
+                with self._state_lock:
+                    if ratio is None:
+                        self._is_alive = False
+                        self._hp_ratio = 0.0
+                    else:
+                        self._is_alive = True
+                        self._hp_ratio = ratio
+            else:
+                with self._state_lock:
+                    self._is_alive = False
+                    self._hp_ratio = 0.0
+
+        visible_positions: list[tuple[float, float]] = []
+        enemy_labels: list[str | None] = []
+        enemy_scores: list[float] = []
+        player_pos: tuple[float, float] | None = None
+        minimap_region = self.regions.get("minimap")
+        if minimap_region is not None and minimap_crop is not None:
+            try:
+                visible_positions, enemy_labels, enemy_scores, player_pos = self._run_minimap_detection(
+                    minimap_crop, full_region
+                )
+            except Exception as exc:
+                if not self._vision_warned:
+                    self._vision_warned = True
+                    print(f"[M3GUO:WARN] 小地图识别不可用（需要 opencv/numpy）: {exc}")
+        return self._finalize_snapshot(timestamp, minimap_region, visible_positions, enemy_labels, enemy_scores, player_pos)
+
+    def _finalize_snapshot(
+        self,
+        timestamp: float,
+        minimap_region: dict[str, float] | None,
+        visible_positions: list[tuple[float, float]],
+        enemy_labels: list[str | None],
+        enemy_scores: list[float],
+        player_pos: tuple[float, float] | None,
+    ) -> tuple[GameStateSnapshot, list[GameEvent]]:
+        with self._state_lock:
+            enemy_heroes = list(self._enemy_heroes)
+            owned_items = list(self._owned_items)
+            match_time_sec = self._match_time_sec
+            player_hero = self._player_hero
+            hp_ratio = self._hp_ratio
+            is_alive = self._is_alive
+            kda = self._kda
+            gold = self._gold
+            death_streak = self._death_streak
+            team_kills = self._team_kills
+
+        missing_enemies, danger_near = self.tracker.update(
+            now=timestamp,
+            enemy_positions=visible_positions,
+            player_pos=player_pos,
+            team_kills=team_kills,
+            enemy_labels=enemy_labels,
+            enemy_scores=enemy_scores,
+        )
+        is_overextended = False
+        if player_pos is not None and minimap_region is not None and match_time_sec >= 30:
+            ax = float(minimap_region.get("ally_base_x", 0.14))
+            ay = float(minimap_region.get("ally_base_y", 0.90))
+            over_dist = float(minimap_region.get("overextended_dist", 0.62))
+            if math.hypot(player_pos[0] - ax, player_pos[1] - ay) >= over_dist:
+                is_overextended = True
+
+        snap = GameStateSnapshot(
+            game=self.game_id,
+            timestamp=timestamp,
+            match_time_sec=match_time_sec,
+            phase=GamePhase.IN_GAME,
+            player_hero=player_hero,
+            hp_ratio=hp_ratio,
+            is_alive=is_alive,
+            is_overextended=is_overextended,
+            kills=kda[0],
+            deaths=kda[1],
+            assists=kda[2],
+            gold=gold,
+            death_streak=death_streak,
+            enemies_alive=self.tracker.alive_count(timestamp) if minimap_region is not None else 5,
+            missing_enemies=missing_enemies,
+            danger_enemies_near=danger_near,
+            enemy_heroes=enemy_heroes,
+            raw_meta={
+                "screen_state": ScreenState.IN_GAME.value,
+                "owned_items": owned_items,
+            },
+        )
+        events = self.rules.evaluate(snap)
+        return snap, events
 
     def process_frame(self, frame: Any, timestamp: float) -> tuple[GameStateSnapshot, list[GameEvent]]:
+        self._current_ts = float(timestamp)
         if self.async_ocr:
             # 后台线程异步消费最新帧做 OCR，主线程只做毫秒级血量条测量与规则判定
             if frame is not None:
@@ -432,7 +686,7 @@ class M3GuoAdapter(GameAdapter):
                     self._slow_read_field(name, frame)
 
         # 非对局状态（大厅/结算/选人）：HUD 小字已消失，停止一切识别与规则，避免用大厅画面误报残血/抓人
-        if not self._update_match_state():
+        if not self._update_match_state(now=timestamp):
             return (
                 GameStateSnapshot(
                     game=self.game_id,
@@ -446,23 +700,30 @@ class M3GuoAdapter(GameAdapter):
 
         # 快通道：血量条颜色测量（每帧，无需 OCR）；仅当对局时钟近期成功识别时才可信
         if "hp_bar" in self.regions and frame is not None:
-            clock_ts = self._field_ok_ts.get("clock", -1e9)
-            hud_fresh = (time.time() - clock_ts) <= HUD_FRESH_SEC
+            with self._state_lock:
+                clock_ts = self._field_ok_ts.get("clock", -1e9)
+            hud_fresh = (self._effective_now(timestamp) - clock_ts) <= HUD_FRESH_SEC
             if hud_fresh:
-                ratio = measure_bar_ratio(frame, self.regions["hp_bar"], "green")
+                hp_cfg = self.regions["hp_bar"]
+                if "fill_x0" not in hp_cfg or "fill_x1" not in hp_cfg:
+                    x0 = float(hp_cfg["x"])
+                    hp_cfg = {**hp_cfg, "fill_x0": x0, "fill_x1": x0 + float(hp_cfg["w"])}
+                ratio = measure_bar_ratio(frame, hp_cfg, "green")
                 if ratio is None:
-                    ratio = measure_bar_ratio(frame, self.regions["hp_bar"], "red")
-                if ratio is None:
-                    # 血条消失：阵亡或界面切换
-                    self._is_alive = False
-                    self._hp_ratio = 0.0
-                else:
-                    self._is_alive = True
-                    self._hp_ratio = ratio
+                    ratio = measure_bar_ratio(frame, hp_cfg, "red")
+                with self._state_lock:
+                    if ratio is None:
+                        # 血条消失：阵亡或界面切换
+                        self._is_alive = False
+                        self._hp_ratio = 0.0
+                    else:
+                        self._is_alive = True
+                        self._hp_ratio = ratio
             else:
                 # HUD 不再新鲜（可能刚退出对局），不采信画面里的其他绿色/红色条
-                self._is_alive = False
-                self._hp_ratio = 0.0
+                with self._state_lock:
+                    self._is_alive = False
+                    self._hp_ratio = 0.0
 
         # 快通道：小地图敌方红圈 + 白色视野框（玩家位置），纯 OpenCV 毫秒级
         visible_positions: list[tuple[float, float]] = []
@@ -472,57 +733,16 @@ class M3GuoAdapter(GameAdapter):
         minimap_region = self.regions.get("minimap")
         if minimap_region is not None and frame is not None:
             try:
-                markers = detect_enemy_details(frame, minimap_region)
-                visible_positions = [(m.x, m.y) for m in markers]
-                enemy_labels = [f"对面{m.hero}" if m.hero else None for m in markers]
-                enemy_scores = [float(m.hero_score) for m in markers]
-                if any(enemy_labels):
-                    self.note_enemy_heroes([lb for lb in enemy_labels if lb])
-                player_pos = detect_player_marker(frame, minimap_region)
+                visible_positions, enemy_labels, enemy_scores, player_pos = self._run_minimap_detection(
+                    frame, minimap_region
+                )
             except Exception as exc:  # 视觉依赖缺失或异常时降级为无小地图信息
                 if not self._vision_warned:
                     self._vision_warned = True
                     print(f"[M3GUO:WARN] 小地图识别不可用（需要 opencv/numpy）: {exc}")
                 visible_positions, enemy_labels, enemy_scores, player_pos = [], [], [], None
 
-        missing_enemies, danger_near = self.tracker.update(
-            now=timestamp,
-            enemy_positions=visible_positions,
-            player_pos=player_pos,
-            team_kills=self._team_kills,
-            enemy_labels=enemy_labels,
-            enemy_scores=enemy_scores,
-        )
-
-        is_overextended = False
-        if player_pos is not None and minimap_region is not None and self._match_time_sec >= 30:
-            ax = float(minimap_region.get("ally_base_x", 0.14))
-            ay = float(minimap_region.get("ally_base_y", 0.90))
-            over_dist = float(minimap_region.get("overextended_dist", 0.62))
-            if math.hypot(player_pos[0] - ax, player_pos[1] - ay) >= over_dist:
-                is_overextended = True
-
-        snap = GameStateSnapshot(
-            game=self.game_id,
-            timestamp=timestamp,
-            match_time_sec=self._match_time_sec,
-            phase=GamePhase.IN_GAME,
-            player_hero=self._player_hero,
-            hp_ratio=self._hp_ratio,
-            is_alive=self._is_alive,
-            is_overextended=is_overextended,
-            kills=self._kda[0],
-            deaths=self._kda[1],
-            assists=self._kda[2],
-            gold=self._gold,
-            enemies_alive=self.tracker.alive_count(timestamp) if minimap_region is not None else 5,
-            missing_enemies=missing_enemies,
-            danger_enemies_near=danger_near,
-            enemy_heroes=list(self._enemy_heroes),
-            raw_meta={"screen_state": ScreenState.IN_GAME.value},
-        )
-        events = self.rules.evaluate(snap)
-        return snap, events
+        return self._finalize_snapshot(timestamp, minimap_region, visible_positions, enemy_labels, enemy_scores, player_pos)
 
     def process_snapshot(self, snap: GameStateSnapshot) -> list[GameEvent]:
         """直接基于结构化快照运行规则引擎（供 demo / 回放注入 / 单元测试使用）。"""
@@ -530,32 +750,78 @@ class M3GuoAdapter(GameAdapter):
 
     @property
     def kda(self) -> tuple[int, int, int]:
-        return self._kda
+        with self._state_lock:
+            return self._kda
 
     @property
     def match_time_sec(self) -> float:
-        return self._match_time_sec
+        with self._state_lock:
+            return self._match_time_sec
 
     @property
     def gold(self) -> int:
-        return self._gold
+        with self._state_lock:
+            return self._gold
 
     @property
     def player_hero(self) -> str:
-        return self._player_hero
+        with self._state_lock:
+            return self._player_hero
+
+    @property
+    def last_match_result(self) -> str:
+        """最近一次结算界面 OCR 识别到的胜负结果（win | loss | draw | unknown）。"""
+        with self._state_lock:
+            return self._last_match_result
+
+    def consume_match_result(self) -> str:
+        """读取并清空最近一次识别到的结算胜负结果（避免回填到下一局）。"""
+        with self._state_lock:
+            res = self._last_match_result
+            self._last_match_result = "unknown"
+            return res
 
     @property
     def enemy_heroes(self) -> list[str]:
-        return list(self._enemy_heroes)
+        with self._state_lock:
+            return list(self._enemy_heroes)
+
+    @property
+    def owned_items(self) -> list[str]:
+        with self._state_lock:
+            return list(self._owned_items)
+
+    def mark_item_owned(self, name: str) -> str:
+        """记录玩家已购买的装备（支持常用简称，避免后续重复推荐同一件）。"""
+        raw = str(name or "").strip()
+        if not raw:
+            return ""
+        canonical = raw
+        try:
+            from adapters.m3guo import ai_kb
+
+            found = ai_kb.get_item(raw)
+            if found:
+                canonical = found[0]
+        except Exception:
+            pass
+        with self._state_lock:
+            if canonical not in self._owned_items:
+                self._owned_items.append(canonical)
+        return canonical
 
     def item_advice(self) -> Any:
-        """基于当前金币/英雄/敌方阵容/局势的实时出装建议（用于语音问答状态注入）。"""
+        """基于当前金币/英雄/敌方阵容/局势/已购装备的实时出装建议。"""
+        with self._state_lock:
+            enemies = list(self._enemy_heroes)
+            owned = list(self._owned_items)
         return self.rules.item_advisor.advise(
             gold=self._gold,
             hero=self._player_hero,
-            enemy_heroes=list(self._enemy_heroes),
+            enemy_heroes=enemies,
             kills=self._kda[0],
             deaths=self._kda[1],
             assists=self._kda[2],
             match_time_sec=self._match_time_sec,
+            owned_items=owned,
         )

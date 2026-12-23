@@ -84,6 +84,11 @@ def parse_vlm_calibration_json(text: str) -> tuple[str, dict[str, dict[str, floa
         if key in raw_regions and isinstance(raw_regions[key], dict):
             valid = clamp_region(raw_regions[key])
             if valid is not None:
+                if key == "hp_bar" and ("fill_x0" not in valid or "fill_x1" not in valid):
+                    # 预留约 1% 边框内缩，确保 ROI-only 快通道直接可用
+                    inset = min(0.005, valid["w"] * 0.02)
+                    valid["fill_x0"] = round(valid["x"] + inset, 4)
+                    valid["fill_x1"] = round(valid["x"] + valid["w"] - inset, 4)
                 regions[key] = valid
     return ui_mode, regions
 

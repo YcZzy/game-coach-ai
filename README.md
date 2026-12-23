@@ -9,9 +9,12 @@
 
 - **核心调度层 (`core/`)**
   - 统一事件协议 (`events.py`)、轻量事件总线 (`event_bus.py`)
-  - P0–P3 优先级冷却队列 (`priority_queue.py`，支持冷却去重与 P0 打断)
+  - P0–P3 优先级冷却队列 (`priority_queue.py`，支持冷却去重、P0 打断与激战静默窗口)
   - 对局生命周期状态机 (`state_machine.py`：`idle_desktop -> pre_game -> in_game -> post_game`)
   - 轻量配置加载器 (`config.py` + `yaml_loader.py`，无 PyYAML 时也可零依赖运行)
+  - 语音控制指令 (`voice_commands.py`：静音/播报密度/重播/切换伙伴/记录已购装备/偏好记忆)
+  - 动态语音记时 (`dynamic_timers.py`：炎魔/熊王/神符/对面大招随时记时与独立去重提醒)
+  - 性能与低内存调度 (`perf.py`：低进程优先级、自适应采样率、最小化休眠、内存回收)
 - **《梦三国 2》适配器 (`adapters/m3guo/`)**
   - 分辨率自适应 ROI 配置 (`roi_profiles.json`) 与双速抓屏框架 (`capture.py`)
   - 小地图敌方头像追踪与防 Gank 消失计时器 (`minimap_tracker.py`, `minimap_enemy.py`)：红色圆环卷积匹配识别敌方英雄、白色视野框定位玩家，残差图拆分重叠红环，输出贴近告警 / 消失计时 / 阵亡估计

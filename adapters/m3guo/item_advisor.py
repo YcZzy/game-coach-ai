@@ -186,8 +186,21 @@ def normalize_hero_name(name: str) -> str:
 
 
 def hero_role(hero: str) -> str:
-    """推断玩家英雄定位：support / tank / mage / assassin / adc / physical。"""
+    """推断玩家英雄定位：support / tank / mage / assassin / adc / physical。
+
+    优先使用官方 AI 资料库（positions + wuLi/faShu）推断，避免手写标签与官方定位漂移；
+    资料库未收录或为空时回退到本地 HERO_TAGS。
+    """
     name = normalize_hero_name(hero)
+    if name:
+        try:
+            from adapters.m3guo import ai_kb
+
+            kb_role = ai_kb.role_hint(name)
+            if kb_role:
+                return kb_role
+        except Exception:
+            pass
     tags = HERO_TAGS.get(name, set())
     if "support" in tags:
         return "support"
@@ -440,8 +453,9 @@ class ItemAdvisor:
         situation: str,
         counts: dict[str, int],
         enemy_clean: list[str],
+        owned_set: set[str] | None = None,
     ) -> ItemAdvice | None:
-        """官方 AI 资料库分支：推荐套装 + 克制提前 + 金币阶段；无数据返回 None 走旧规则。"""
+        """官方 AI 资料库分支：推荐套装 + 克制提前 + 金币阶段；跳过已购装备；无数据返回 None 走旧规则。"""
         from adapters.m3guo import ai_kb
 
         hero_clean = normalize_hero_name(hero)
@@ -450,8 +464,11 @@ class ItemAdvisor:
         build = ai_kb.select_build(hero_clean, role=role)
         if not build or not build.get("items"):
             return None
+        owned = owned_set or set()
         seq: list[tuple[str, int]] = []
         for nm in build["items"]:
+            if nm in owned:
+                continue
             price = ai_kb.item_price(nm)
             if price:
                 seq.append((nm, int(price)))
@@ -565,22 +582,50 @@ class ItemAdvisor:
         deaths: int = 0,
         assists: int = 0,
         match_time_sec: float = 0.0,
+        owned_items: list[str] | None = None,
     ) -> ItemAdvice:
         gold = max(0, int(gold or 0))
         role = hero_role(hero)
         situation = classify_situation(kills, deaths, assists, gold, float(match_time_sec or 0.0))
         counts = threat_counts(enemy_heroes)
         enemy_clean = [normalize_hero_name(str(x)) for x in (enemy_heroes or []) if str(x).strip()]
+        owned_set: set[str] = set()
+        if owned_items:
+            try:
+                from adapters.m3guo import ai_kb
+            except Exception:
+                ai_kb = None  # type: ignore[assignment]
+            for raw in owned_items:
+                nm = str(raw or "").strip()
+                if not nm:
+                    continue
+                owned_set.add(nm)
+                if ai_kb is not None:
+                    found = ai_kb.get_item(nm)
+                    if found:
+                        owned_set.add(found[0])
         # 优先用官方 AI 资料库的推荐出装（按英雄+分路+敌方阵容+金币）；数据缺失时退回旧规则
         try:
             from_kb = self._advise_from_kb(
-                gold=gold, hero=hero, role=role, situation=situation, counts=counts, enemy_clean=enemy_clean
+                gold=gold,
+                hero=hero,
+                role=role,
+                situation=situation,
+                counts=counts,
+                enemy_clean=enemy_clean,
+                owned_set=owned_set,
             )
         except Exception:
             from_kb = None
         if from_kb is not None:
             return from_kb
         route = choose_target_route(role, counts, situation)
+        if route.name in owned_set:
+            # 备选路线：跳过玩家已购买的完整装
+            for alt_route in ROUTES.values():
+                if alt_route.name not in owned_set and alt_route.cost >= 2200:
+                    route = alt_route
+                    break
 
         near_full = False
         if gold >= route.cost:

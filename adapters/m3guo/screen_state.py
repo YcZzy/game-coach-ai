@@ -187,6 +187,22 @@ def _classify(text: str) -> tuple[ScreenState, list[str]]:
     return ScreenState.UNKNOWN, []
 
 
+def classify_match_result(text: str) -> str:
+    """从结算界面 OCR 文本中识别本局胜负（win | loss | draw | unknown）。"""
+    norm = _normalize(text)
+    if not norm:
+        return "unknown"
+    win_hits = sum(1 for w in ("胜利", "大获全胜", "凯旋", "获胜") if w in norm)
+    loss_hits = sum(1 for w in ("失败", "战败", "惜败", "遗憾落败") if w in norm)
+    if win_hits > 0 and loss_hits == 0:
+        return "win"
+    if loss_hits > 0 and win_hits == 0:
+        return "loss"
+    if "平局" in norm and win_hits == 0 and loss_hits == 0:
+        return "draw"
+    return "unknown"
+
+
 def classify_screen_text(text: str) -> ScreenState:
     """按全屏 OCR 文本判定当前处于哪个非对局界面（对局由 HUD 证据单独判定）。"""
     return _classify(text)[0]

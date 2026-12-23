@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -29,6 +30,38 @@ from core.events import PersonaOutput
 
 DASHSCOPE_TTS_URL = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
 RUNTIME_CACHE_KEEP = 60
+ALERT_CHIME_FILENAME = "_alert_chime.wav"
+
+
+def ensure_alert_chime(path: Path) -> Path:
+    """用纯标准库生成短促清脆的 0.14s 战术预警提示音 WAV（零依赖，仅生成一次）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.stat().st_size > 100:
+        return path
+    sample_rate = 24000
+    beeps = ((880.0, 0.055), (0.0, 0.025), (1174.66, 0.06))
+    frames = bytearray()
+    for freq, dur in beeps:
+        n_samples = max(1, int(sample_rate * dur))
+        fade = max(1, int(sample_rate * 0.008))
+        for i in range(n_samples):
+            if freq <= 0.0:
+                val = 0
+            else:
+                env = 1.0
+                if i < fade:
+                    env = i / float(fade)
+                elif i >= n_samples - fade:
+                    env = (n_samples - 1 - i) / float(fade)
+                sample = math.sin(2.0 * math.pi * freq * (i / float(sample_rate))) * 0.28 * env
+                val = int(max(-32767, min(32767, sample * 32767)))
+            frames.extend(struct.pack("<h", val))
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(bytes(frames))
+    return path
 
 
 def normalize_wav_bytes(data: bytes) -> bytes:
@@ -69,8 +102,20 @@ def normalize_wav_bytes(data: bytes) -> bytes:
 
 
 def ensure_wav_file_valid(path: Path) -> bool:
-    """就地修正已有 WAV 缓存文件的头部长度，返回是否发生了改写。"""
+    """就地修正已有 WAV 缓存文件的头部长度；已合法时只读前 12 字节避免整文件读入内存。"""
     try:
+        file_size = path.stat().st_size
+        if file_size >= 44:
+            with path.open("rb") as f:
+                head = f.read(44)
+            if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+                declared_riff = struct.unpack("<I", head[4:8])[0]
+                if declared_riff == file_size - 8:
+                    # 常见标准头且 RIFF 长度一致：再确认 data 块未溢出
+                    if head[36:40] == b"data":
+                        declared_data = struct.unpack("<I", head[40:44])[0]
+                        if declared_data == file_size - 44:
+                            return False
         data = path.read_bytes()
         fixed = normalize_wav_bytes(data)
         if fixed != data:
@@ -118,6 +163,7 @@ class TtsClient:
         tts_model: str = "qwen3-tts-flash",
         endpoint: str = DASHSCOPE_TTS_URL,
         timeout_sec: float = 15.0,
+        p0_mode: str = "cache_first",
     ) -> None:
         self.backend = backend
         self.cache_dir = Path(cache_dir)
@@ -126,16 +172,22 @@ class TtsClient:
         self.tts_model = tts_model
         self.endpoint = endpoint
         self.timeout_sec = timeout_sec
+        # cache_first=优先播放预录通用 P0 语音 | hybrid=保留英雄名/血量具体情报（先秒播提示音，再动态播报）
+        self.p0_mode = "hybrid" if str(p0_mode).strip().lower() == "hybrid" else "cache_first"
         self.cache_hits = 0
         self.synth_count = 0
         self._proc: subprocess.Popen[bytes] | None = None
         # 游戏事件播报（主线程）与语音问答回复（ASR 工作线程）可能同时触发，串行化播放/打断操作
         self._play_lock = threading.RLock()
+        # 单调递增播放代次：cancel_current() 递增后，仍在后台下载音频的旧请求会被丢弃
+        self._play_gen = 0
         # 正在播放（含尾音）截止时刻（monotonic）；播放期间麦克风静音，避免自己的声音被识别成玩家提问
         self._speaking_until = 0.0
         self._recent_texts: deque[tuple[float, str]] = deque(maxlen=8)
-        # P0 预录变体轮询计数
+        # P0 预录变体轮询计数与路径缓存（避免每次 P0 都做磁盘 glob）
         self._cache_turn: dict[str, int] = {}
+        self._cache_files: dict[str, list[Path]] = {}
+        self._cache_validated: set[Path] = set()
 
     def is_speaking(self) -> bool:
         """是否正在播放（或刚播完的尾音窗口内）。"""
@@ -158,25 +210,31 @@ class TtsClient:
     def find_cached_audio(self, cache_key: str | None) -> Path | None:
         if not cache_key:
             return None
-        candidates: list[Path] = []
-        for ext in (".wav", ".mp3"):
-            base = self.cache_dir / f"{cache_key}{ext}"
-            if base.exists():
-                candidates.append(base)
-            # 同一预警的多条预录变体（xxx_v1.wav / xxx_v2.wav），按轮询播放避免每次都同一句
-            candidates.extend(sorted(self.cache_dir.glob(f"{cache_key}_v*{ext}")))
+        candidates = self._cache_files.get(cache_key)
+        if candidates is None or not all(p.exists() for p in candidates):
+            found: list[Path] = []
+            for ext in (".wav", ".mp3"):
+                base = self.cache_dir / f"{cache_key}{ext}"
+                if base.exists():
+                    found.append(base)
+                # 同一预警的多条预录变体（xxx_v1.wav / xxx_v2.wav），按轮询播放避免每次都同一句
+                found.extend(sorted(self.cache_dir.glob(f"{cache_key}_v*{ext}")))
+            candidates = found
+            self._cache_files[cache_key] = candidates
         if not candidates:
             return None
         idx = self._cache_turn.get(cache_key, 0)
         self._cache_turn[cache_key] = idx + 1
         chosen = candidates[idx % len(candidates)]
-        if chosen.suffix.lower() == ".wav":
+        if chosen.suffix.lower() == ".wav" and chosen not in self._cache_validated:
             ensure_wav_file_valid(chosen)
+            self._cache_validated.add(chosen)
         return chosen
 
-    def cancel_current(self) -> None:
-        """打断当前正在播放的语音。"""
+    def cancel_current(self) -> int:
+        """打断当前正在播放的语音并递增播放代次，返回最新代次。"""
         with self._play_lock:
+            self._play_gen += 1
             self._speaking_until = 0.0
             if sys.platform == "win32":
                 try:
@@ -188,6 +246,11 @@ class TtsClient:
             if self._proc is not None and self._proc.poll() is None:
                 self._proc.terminate()
                 self._proc = None
+            return self._play_gen
+
+    def current_generation(self) -> int:
+        with self._play_lock:
+            return self._play_gen
 
     def _urlopen(self, url_or_req: str | urllib.request.Request, retries: int = 1) -> Any:
         """对百炼接口偶发 5xx/429/网络抖动做一次短退避重试，避免单次失败直接静音。"""
@@ -287,15 +350,40 @@ class TtsClient:
             except OSError:
                 pass
 
-    def speak(self, output: PersonaOutput, voice_name: str = "Dylan") -> str:
-        """输出一条语音指令，并返回实际走过的通道标签。"""
+    def play_alert_chime(self) -> bool:
+        """秒播极短本地预警提示音，立刻建立危险条件反射（不覆盖文本记录）。"""
+        if not self.play_audio:
+            return False
+        chime_path = ensure_alert_chime(self.cache_dir / ALERT_CHIME_FILENAME)
+        with self._play_lock:
+            gen = self._play_gen
+        self._play_file(chime_path, expected_gen=gen)
+        return True
+
+    def speak(
+        self,
+        output: PersonaOutput,
+        voice_name: str = "Dylan",
+        *,
+        expected_gen: int | None = None,
+        skip_cache: bool = False,
+    ) -> str:
+        """输出一条语音指令，并返回实际走过的通道标签。
+
+        若传入 expected_gen 且期间发生过 cancel_current()，则跳过播放（返回 "stale"），
+        防止慢返回的旧 LLM/TTS 音频反向打断新 P0 预警或用户提问回复。
+        """
+        with self._play_lock:
+            if expected_gen is not None and expected_gen != self._play_gen:
+                return "stale"
+            gen = self._play_gen if expected_gen is None else expected_gen
         self._recent_texts.append((time.monotonic(), output.text))
-        cached = self.find_cached_audio(output.cache_key)
+        cached = None if skip_cache else self.find_cached_audio(output.cache_key)
         if cached is not None:
             self.cache_hits += 1
             print(f"[TTS:CACHE][{output.emotion}][P{int(output.priority)}] {output.text} ({cached.name})")
             if self.play_audio:
-                self._play_file(cached)
+                self._play_file(cached, expected_gen=gen)
             return "cache"
 
         if self.backend == "console":
@@ -306,14 +394,20 @@ class TtsClient:
 
         if self.backend in {"dashscope", "dashscope_http"}:
             self.synth_count += 1
-            self._speak_dashscope_http(output, voice_name)
+            self._speak_dashscope_http(output, voice_name, expected_gen=gen)
             return "dashscope_http"
 
         self.synth_count += 1
         print(f"[TTS:{self.backend}][{output.emotion}][P{int(output.priority)}] {output.text}")
         return self.backend
 
-    def _speak_dashscope_http(self, output: PersonaOutput, voice_name: str) -> None:
+    def _speak_dashscope_http(
+        self,
+        output: PersonaOutput,
+        voice_name: str,
+        *,
+        expected_gen: int | None = None,
+    ) -> None:
         print(f"[TTS:QWEN3:{voice_name}][{output.emotion}][P{int(output.priority)}] {output.text}")
         if not self.play_audio:
             return
@@ -323,12 +417,14 @@ class TtsClient:
 
         try:
             audio_path = self._synth_runtime_audio(output.text, voice_name)
-            self._play_file(audio_path)
+            self._play_file(audio_path, expected_gen=expected_gen)
         except Exception as exc:
             print(f"[TTS:WARN] qwen3-tts-flash 调用失败: {exc}")
 
-    def _play_file(self, audio_path: Path) -> None:
+    def _play_file(self, audio_path: Path, *, expected_gen: int | None = None) -> None:
         with self._play_lock:
+            if expected_gen is not None and expected_gen != self._play_gen:
+                return
             self.cancel_current()
             duration = 3.0
             if audio_path.suffix.lower() == ".wav":

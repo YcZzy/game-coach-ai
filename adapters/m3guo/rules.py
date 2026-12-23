@@ -78,6 +78,10 @@ class M3GuoRuleEngine:
         # 出装建议：按金/局势/对面阵容给出“直接出完整装 或 先出过渡装”
         self.item_advisor = ItemAdvisor()
         self._last_item_key: tuple | None = None
+        # 鹅次元风格高光与情绪状态跟踪（零额外 OCR，完全基于 KDA/血量/时间）
+        self._kill_timestamps: list[float] = []
+        self._kill_streak = 0
+        self._low_hp_seen_at: float = -1e9
 
     def reset(self) -> None:
         self._boss_warned.clear()
@@ -89,6 +93,9 @@ class M3GuoRuleEngine:
         self._prev_gold = 0
         self._kda_primed = False
         self._last_item_key = None
+        self._kill_timestamps.clear()
+        self._kill_streak = 0
+        self._low_hp_seen_at = -1e9
 
     def evaluate(self, snap: GameStateSnapshot) -> list[GameEvent]:
         if snap.phase != GamePhase.IN_GAME:
@@ -143,8 +150,9 @@ class M3GuoRuleEngine:
                     )
                 )
 
-        # 2. P0：极残血撤退提示
+        # 2. P0：极残血撤退提示（同时记录残血时刻，用于后续极限逃生喝彩）
         if snap.is_alive and snap.hp_ratio <= 0.22:
+            self._low_hp_seen_at = now
             events.append(
                 GameEvent(
                     game=snap.game,
@@ -152,6 +160,22 @@ class M3GuoRuleEngine:
                     priority=EventPriority.P0_EMERGENCY,
                     data={"hp_pct": int(snap.hp_ratio * 100)},
                     cooldown_sec=20.0,
+                    timestamp=now,
+                )
+            )
+        elif (
+            snap.is_alive
+            and snap.hp_ratio >= 0.45
+            and 5.0 <= (now - self._low_hp_seen_at) <= 45.0
+        ):
+            self._low_hp_seen_at = -1e9
+            events.append(
+                GameEvent(
+                    game=snap.game,
+                    event="low_hp_escape",
+                    priority=EventPriority.P3_EMOTION,
+                    data={"hp_pct": int(snap.hp_ratio * 100), "highlight": True},
+                    cooldown_sec=60.0,
                     timestamp=now,
                 )
             )
@@ -227,9 +251,10 @@ class M3GuoRuleEngine:
                 )
             )
 
-        # 7. P2：出装与刷钱节奏提醒（经济跨过关键装阈值 / 推荐出装变化且买得起）
+        # 7. P2：出装与刷钱节奏提醒（经济跨过关键装阈值 / 推荐出装变化且买得起；修复：透传已购装备跳过重复推荐）
         # 首次读到 KDA/经济（例如中途启动）只记录基线，不把已有战绩当成新事件播报
         if self._kda_primed and snap.is_alive and snap.gold > 0:
+            owned_items = list(snap.raw_meta.get("owned_items") or [])
             advice = self.item_advisor.advise(
                 gold=snap.gold,
                 hero=snap.player_hero,
@@ -238,6 +263,7 @@ class M3GuoRuleEngine:
                 deaths=snap.deaths,
                 assists=snap.assists,
                 match_time_sec=snap.match_time_sec,
+                owned_items=owned_items,
             )
             advice_data = advice.event_data()
             farm_fired = False
@@ -275,19 +301,62 @@ class M3GuoRuleEngine:
                         )
                     )
 
-        # 8. P3：情绪反馈（击杀 / 死亡）
+        # 8. P3：情绪陪伴与高光时刻（击杀 / 连杀 / 多杀 / 逆风反杀 / 死亡）
         if self._kda_primed and snap.kills > self._prev_kills:
-            events.append(
-                GameEvent(
-                    game=snap.game,
-                    event="player_kill",
-                    priority=EventPriority.P3_EMOTION,
-                    data={"kills": snap.kills, "deaths": snap.deaths, "assists": snap.assists},
-                    cooldown_sec=8.0,
-                    timestamp=now,
+            delta_kills = snap.kills - self._prev_kills
+            self._kill_streak += delta_kills
+            self._kill_timestamps = [t for t in self._kill_timestamps if (now - t) <= 20.0]
+            self._kill_timestamps.extend([now] * delta_kills)
+            multi_count = len(self._kill_timestamps)
+
+            if snap.death_streak >= 3:
+                events.append(
+                    GameEvent(
+                        game=snap.game,
+                        event="comeback_moment",
+                        priority=EventPriority.P3_EMOTION,
+                        data={"kills": snap.kills, "deaths": snap.deaths, "assists": snap.assists, "highlight": True},
+                        cooldown_sec=20.0,
+                        timestamp=now,
+                    )
                 )
-            )
+            elif multi_count >= 2:
+                events.append(
+                    GameEvent(
+                        game=snap.game,
+                        event="multi_kill_hype",
+                        priority=EventPriority.P3_EMOTION,
+                        data={"multi_count": multi_count, "kills": snap.kills, "deaths": snap.deaths, "highlight": True},
+                        cooldown_sec=10.0,
+                        timestamp=now,
+                    )
+                )
+            elif self._kill_streak in (3, 5, 8):
+                events.append(
+                    GameEvent(
+                        game=snap.game,
+                        event="killing_spree",
+                        priority=EventPriority.P3_EMOTION,
+                        data={"kill_streak": self._kill_streak, "kills": snap.kills, "deaths": snap.deaths, "highlight": True},
+                        cooldown_sec=15.0,
+                        timestamp=now,
+                    )
+                )
+            else:
+                events.append(
+                    GameEvent(
+                        game=snap.game,
+                        event="player_kill",
+                        priority=EventPriority.P3_EMOTION,
+                        data={"kills": snap.kills, "deaths": snap.deaths, "assists": snap.assists},
+                        cooldown_sec=8.0,
+                        timestamp=now,
+                    )
+                )
         if self._kda_primed and snap.deaths > self._prev_deaths:
+            self._kill_streak = 0
+            self._kill_timestamps.clear()
+            self._low_hp_seen_at = -1e9
             events.append(
                 GameEvent(
                     game=snap.game,

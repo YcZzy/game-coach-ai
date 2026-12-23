@@ -10,4 +10,15 @@ if %errorlevel% neq 0 (
 )
 cd /d "%~dp0"
 if not exist data mkdir data
-"C:\Users\LEGION\.workbuddy\binaries\python\versions\3.13.12\python.exe" -u run_live_admin.py
+set "PY_EXE=%GAME_COACH_PYTHON%"
+if not defined PY_EXE (
+  for /f "delims=" %%P in ('where python 2^>nul') do if not defined PY_EXE set "PY_EXE=%%P"
+)
+if not defined PY_EXE (
+  for /f "delims=" %%P in ('where py 2^>nul') do if not defined PY_EXE set "PY_EXE=%%P"
+)
+if not defined PY_EXE (
+  echo [ERR] Python not found. Please add Python to PATH or set GAME_COACH_PYTHON.
+  exit /b 1
+)
+"%PY_EXE%" -u run_live_admin.py

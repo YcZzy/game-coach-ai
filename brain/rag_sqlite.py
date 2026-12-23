@@ -37,14 +37,53 @@ class StrategyKnowledgeBase:
         # 语音识别回调在后台线程里检索攻略，SQLite 连接需允许跨线程并用锁串行化访问
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        self._apply_pragmas()
         self._init_schema()
         self._seed_defaults()
         self._sync_ai_kb()
 
+    def _apply_pragmas(self) -> None:
+        """限制 SQLite 页缓存至 1MB，并启用 WAL 降低读写阻塞。"""
+        try:
+            self._conn.execute("PRAGMA cache_size=-1024")
+            self._conn.execute("PRAGMA temp_store=MEMORY")
+            if self._db_path != ":memory:":
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA synchronous=NORMAL")
+        except sqlite3.Error:
+            pass
+
+    def _ai_kb_signature(self) -> str:
+        from adapters.m3guo import ai_kb
+
+        parts: list[str] = []
+        for path in (
+            ai_kb.AI_KB_PATH,
+            ai_kb.AI_KB_DIR / "recommend-maps.json",
+            ai_kb.AI_KB_DIR / "recommend-strategies.json",
+            ai_kb.AI_KB_DIR / "dt26_official_guides.json",
+        ):
+            try:
+                st = path.stat()
+                parts.append(f"{path.name}:{st.st_mtime_ns}:{st.st_size}")
+            except OSError:
+                parts.append(f"{path.name}:missing")
+        return "|".join(parts)
+
     def _sync_ai_kb(self) -> None:
-        """把梦三百科·AI 智能资料库的 145 英雄资料与版本热度同步进知识库（供 F8 语音问答检索）。"""
+        """把梦三百科·AI 智能资料库的 145 英雄资料与版本热度同步进知识库（文件未变时跳过重写）。"""
         try:
             from adapters.m3guo import ai_kb
+
+            sig = self._ai_kb_signature()
+            with self._lock:
+                cur = self._conn.execute("SELECT value FROM kb_meta WHERE key = 'ai_kb_sig'")
+                row = cur.fetchone()
+                cnt = self._conn.execute(
+                    "SELECT COUNT(*) FROM strategy_tips WHERE game = 'm3guo' AND category LIKE '英雄资料:%'"
+                ).fetchone()[0]
+                if row and row[0] == sig and cnt > 0:
+                    return
 
             kb = ai_kb.load_ai_kb()
             heroes = kb.get("heroes") or {}
@@ -75,14 +114,55 @@ class StrategyKnowledgeBase:
                         f"官方AI资料库每日热度榜（{kb.get('hot_date') or ''}）前{len(hot)}：{hot_txt}",
                     )
                 )
+            for item_name in (kb.get("items") or {}):
+                item_desc = ai_kb.item_brief(item_name)
+                if not item_desc:
+                    continue
+                info = (kb.get("items") or {}).get(item_name) or {}
+                pos = " ".join(info.get("positions") or [])
+                short_name = item_name.split("*")[-1] if "*" in item_name else item_name
+                aliases = [k for k, v in ai_kb._ITEM_ALIASES.items() if v == item_name]
+                alias_str = " ".join(aliases)
+                kw = f"{item_name} {short_name} {alias_str} {pos} 装备 价格 多少钱 属性 效果".strip()
+                rows.append(("m3guo", f"装备资料:{item_name}", kw, item_desc))
+            for fname in ("recommend-maps.json", "recommend-strategies.json"):
+                for entry in ai_kb.load_news_entries(fname):
+                    title = entry["title"]
+                    tag = entry["tag"]
+                    sub = entry["subtitle"]
+                    summary = entry["summary"].replace("\n", " ")[:220]
+                    text = f"【{title}】{sub}：{summary}" if sub else f"【{title}】{summary}"
+                    rows.append(
+                        (
+                            "m3guo",
+                            f"官方资讯:{title}",
+                            f"{title} {tag} 攻略 更新 改动 玩法 新手".strip(),
+                            text,
+                        )
+                    )
+            dt26_guides_path = ai_kb.AI_KB_DIR / "dt26_official_guides.json"
+            if dt26_guides_path.exists():
+                guides_data = json.loads(dt26_guides_path.read_text(encoding="utf-8"))
+                for g in guides_data.get("entries") or []:
+                    cat = str(g.get("category") or "").strip()
+                    kw = str(g.get("keywords") or "").strip()
+                    content = str(g.get("content") or "").strip()
+                    if cat and content:
+                        rows.append(("m3guo", cat, kw, content))
             with self._lock:
                 self._conn.execute(
                     "DELETE FROM strategy_tips WHERE game = 'm3guo' AND "
-                    "(category LIKE '英雄资料:%' OR category = '版本热度')"
+                    "(category LIKE '英雄资料:%' OR category LIKE '装备资料:%' "
+                    "OR category LIKE '官方资讯:%' OR category LIKE 'DT26指南:%' "
+                    "OR category = '版本热度')"
                 )
                 self._conn.executemany(
                     "INSERT INTO strategy_tips (game, category, keywords, content) VALUES (?, ?, ?, ?)",
                     rows,
+                )
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO kb_meta (key, value) VALUES ('ai_kb_sig', ?)",
+                    (sig,),
                 )
                 self._conn.commit()
         except Exception:
@@ -98,6 +178,17 @@ class StrategyKnowledgeBase:
                 category TEXT NOT NULL,
                 keywords TEXT NOT NULL,
                 content TEXT NOT NULL
+            )
+            """
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_strategy_game_cat ON strategy_tips(game, category)"
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS kb_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
             )
             """
         )
@@ -136,23 +227,83 @@ class StrategyKnowledgeBase:
             )
             return [row[0] for row in cur.fetchall()]
 
+    @staticmethod
+    def _candidate_tokens(question: str) -> list[str]:
+        """抽取用于 SQLite 粗筛的 2~4 字词片与英文词，避免每次提问全表搬运进 Python。"""
+        import re
+
+        q = question.lower()
+        tokens: list[str] = []
+        seen: set[str] = set()
+        for m in re.findall(r"[a-z0-9]{2,}", q):
+            if m not in seen:
+                seen.add(m)
+                tokens.append(m)
+        for seg in re.findall(r"[\u4e00-\u9fff]{2,}", q):
+            # 取 2-gram 滑窗（上限控制，防止极长句子构造太多 LIKE）
+            for i in range(0, min(len(seg) - 1, 14)):
+                tok = seg[i : i + 2]
+                if tok not in seen:
+                    seen.add(tok)
+                    tokens.append(tok)
+                    if len(tokens) >= 16:
+                        return tokens
+        return tokens
+
     def search_query(self, game: str, question: str, limit: int = 2) -> list[str]:
-        """面向自然语言提问的轻量关键词打分检索。"""
-        with self._lock:
-            cur = self._conn.execute(
-                "SELECT category, keywords, content FROM strategy_tips WHERE game = ?",
-                (game,),
-            )
-            rows = cur.fetchall()
+        """面向自然语言提问的轻量关键词打分检索（SQLite 粗筛 + 精确实体加权）。"""
         q_low = question.lower()
+        tokens = self._candidate_tokens(q_low)
+        with self._lock:
+            rows = []
+            if tokens:
+                clauses = " OR ".join("(keywords LIKE ? OR category LIKE ?)" for _ in tokens)
+                params: list[str] = [game]
+                for tok in tokens:
+                    pat = f"%{tok}%"
+                    params.extend((pat, pat))
+                cur = self._conn.execute(
+                    f"SELECT category, keywords, content FROM strategy_tips WHERE game = ? AND ({clauses})",
+                    params,
+                )
+                rows = cur.fetchall()
+            if not rows:
+                cur = self._conn.execute(
+                    "SELECT category, keywords, content FROM strategy_tips WHERE game = ?",
+                    (game,),
+                )
+                rows = cur.fetchall()
         scored: list[tuple[int, str]] = []
+        # 问"出装/打法"类通用词权重略低，避免压过具体的英雄/装备/主题词
+        generic_kws = {
+            "出装", "装备", "加点", "技能", "打法", "怎么玩", "攻略",
+            "价格", "多少钱", "属性", "效果", "更新", "改动", "玩法", "新手",
+            "热门", "强势", "版本", "英雄", "其他", "推荐",
+        }
+        is_item_price_q = any(w in q_low for w in ("多少钱", "价格", "多贵", "什么效果", "属性"))
+        is_recipe_q = any(w in q_low for w in ("配方", "合成", "怎么合", "配件"))
+        is_counter_q = any(w in q_low for w in ("克制", "怕谁", "搭档", "配合"))
         for category, keywords, content in rows:
+            cat_low = str(category).lower()
             score = 0
-            if category.lower() in q_low:
-                score += 3
+            if cat_low in q_low:
+                score += 6
+            # 提取 "英雄资料:于禁" / "装备资料:跳石" 里的实体名做精确加权
+            entity = cat_low.split(":", 1)[1].strip() if ":" in cat_low else ""
+            if entity and len(entity) >= 2 and entity in q_low:
+                score += 12
+            if is_item_price_q and cat_low.startswith("装备资料:") and entity and entity in q_low:
+                score += 6
+            if is_recipe_q and cat_low.startswith("dt26指南:合成配方-"):
+                score += 6
+            if is_counter_q and cat_low.startswith("dt26指南:克制与搭档-"):
+                score += 6
             for kw in str(keywords).split():
-                if kw.lower() in q_low:
-                    score += 4
+                kw_low = kw.lower()
+                if len(kw_low) < 2:
+                    continue
+                if kw_low in q_low:
+                    score += 1 if kw_low in generic_kws else 5
             if score > 0:
                 scored.append((score, content))
         scored.sort(key=lambda item: item[0], reverse=True)

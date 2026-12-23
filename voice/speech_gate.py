@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import functools
 import math
 import struct
 
@@ -28,6 +29,15 @@ except Exception:  # pragma: no cover - 无 numpy 环境
 
 BAND_LOW_HZ = 150.0
 BAND_HIGH_HZ = 4000.0
+
+
+@functools.lru_cache(maxsize=8)
+def _fft_cache(sample_count: int, sample_rate: int) -> tuple[object, object]:
+    """缓存汉宁窗与语音频带掩码，避免每秒 33 帧重复分配。"""
+    window = _np.hanning(sample_count)
+    freqs = _np.fft.rfftfreq(sample_count, d=1.0 / sample_rate)
+    mask = (freqs >= BAND_LOW_HZ) & (freqs <= min(BAND_HIGH_HZ, sample_rate / 2 - 1))
+    return window, mask
 
 
 @dataclass
@@ -86,11 +96,9 @@ class SpeechGate:
         if rms < self.min_rms:
             return FrameFeatures(rms, 0.0, 1.0, False)
 
-        window = _np.hanning(sample_count)
+        window, mask = _fft_cache(sample_count, self.sample_rate)
         spectrum = _np.abs(_np.fft.rfft(x * window))
-        freqs = _np.fft.rfftfreq(sample_count, d=1.0 / self.sample_rate)
         power = spectrum * spectrum
-        mask = (freqs >= BAND_LOW_HZ) & (freqs <= min(BAND_HIGH_HZ, self.sample_rate / 2 - 1))
         total_power = float(power[1:].sum()) + 1e-12
         band_power = power[mask]
         band_ratio = (float(band_power.sum()) + 1e-12) / total_power
@@ -192,11 +200,9 @@ class SpeechGate:
         rms = float(_np.sqrt(_np.mean(x * x)))
         if rms < self.min_rms:
             return FrameFeatures(rms, 0.0, 1.0, False)
-        window = _np.hanning(sample_count)
+        window, mask = _fft_cache(sample_count, sample_rate)
         spectrum = _np.abs(_np.fft.rfft(x * window))
-        freqs = _np.fft.rfftfreq(sample_count, d=1.0 / sample_rate)
         power = spectrum * spectrum
-        mask = (freqs >= BAND_LOW_HZ) & (freqs <= min(BAND_HIGH_HZ, sample_rate / 2 - 1))
         total_power = float(power[1:].sum()) + 1e-12
         band_power = power[mask]
         band_ratio = (float(band_power.sum()) + 1e-12) / total_power
